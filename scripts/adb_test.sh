@@ -8,11 +8,11 @@ usage() {
     cat <<EOF
 Usage: $0 <command> [args]
 Commands:
-  push <local_conf_dir>   Push node.conf / route.conf / address.conf / security/ to device
-  start                   Start GNB VPN via broadcast (after first-time UI VPN grant)
-  stop                    Stop GNB VPN via broadcast
-  status                  Print GNB runtime status from logcat
-  logs                    Tail GnbVpn / GnbNative / GnbDrv logcat
+  push <local_conf_dir>    Push node.conf / route.conf / address.conf / security/ to device
+  start [rule|global]      Start GNB VPN via broadcast (optional mode override: rule or global)
+  stop                     Stop GNB VPN via broadcast
+  status                   Print GNB runtime status from logcat
+  logs                     Tail GnbVpn / GnbNative / GnbDrv logcat
 EOF
 }
 
@@ -29,7 +29,12 @@ case "$cmd" in
         echo "Pushed config to ${CONF_REMOTE}"
         ;;
     start)
-        adb shell am broadcast -a "${PKG}.ACTION_START" -n "${PKG}/.AdbControlReceiver"
+        mode="${2:-}"
+        if [ -n "$mode" ]; then
+            adb shell am broadcast -a "${PKG}.ACTION_START" -n "${PKG}/.AdbControlReceiver" --es gnb_mode "$mode"
+        else
+            adb shell am broadcast -a "${PKG}.ACTION_START" -n "${PKG}/.AdbControlReceiver"
+        fi
         ;;
     stop)
         adb shell am broadcast -a "${PKG}.ACTION_STOP" -n "${PKG}/.AdbControlReceiver"

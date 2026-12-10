@@ -4,6 +4,19 @@ import java.io.File
 import java.net.Inet4Address
 import java.net.InetAddress
 
+enum class GnbRouteMode(val wireValue: String) {
+    RULE("rule"),
+    GLOBAL("global");
+
+    companion object {
+        fun fromString(raw: String?): GnbRouteMode? = when (raw?.trim()?.lowercase()) {
+            "rule", "split" -> RULE
+            "global", "all" -> GLOBAL
+            else -> null
+        }
+    }
+}
+
 data class GnbRouteEntry(
     val network: String,
     val prefixLength: Int
@@ -15,12 +28,20 @@ data class GnbTunSpec(
     val ipv4PrefixLength: Int,
     val localIpv6: String,
     val mtu: Int,
-    val routes: List<GnbRouteEntry>
+    val routes: List<GnbRouteEntry>,
+    val routeMode: GnbRouteMode,
+    val enableIpv6Route: Boolean,
+    val dnsServers: List<String>,
+    val allowedApps: List<String>,
+    val disallowedApps: List<String>,
+    val hasDefaultGatewayInRouteConf: Boolean
 )
 
 object GnbConfigParser {
 
-    fun parseAndValidate(confDir: File): GnbTunSpec {
+    private val DEFAULT_GLOBAL_DNS = listOf("1.1.1.1", "8.8.8.8")
+
+    fun parseAndValidate(confDir: File, modeOverride: GnbRouteMode? = null): GnbTunSpec {
         require(confDir.isDirectory) { "Config directory does not exist: ${confDir.absolutePath}" }
 
         val nodeConf = File(confDir, "node.conf")
@@ -51,7 +72,8 @@ object GnbConfigParser {
         require(privKey.isFile) { "Missing private key: ${privKey.absolutePath}" }
 
         var localIpv4: String? = null
-        var localPrefix = 16
+        var localPrefix = 32
+        var hasDefaultGw = false
         val extraRoutes = linkedSetOf<GnbRouteEntry>()
 
         routeConf.forEachLine { raw ->
@@ -73,9 +95,12 @@ object GnbConfigParser {
             if (rowNodeId == resolvedNodeId) {
                 localIpv4 = ip
                 localPrefix = prefix
-            } else if (isValidIpv4(ip) && prefix in 1..32) {
-                // Ensure remote subnet is routed into TUN if outside local subnet
-                extraRoutes.add(GnbRouteEntry(maskNetwork(ip, prefix), prefix))
+            } else if (isValidIpv4(ip)) {
+                if (ip == "0.0.0.0" && prefix == 0) {
+                    hasDefaultGw = true
+                } else if (prefix in 1..32) {
+                    extraRoutes.add(GnbRouteEntry(maskNetwork(ip, prefix), prefix))
+                }
             }
         }
 
@@ -83,8 +108,46 @@ object GnbConfigParser {
             "Local node $resolvedNodeId not found in ${routeConf.absolutePath}"
         }
 
+        // Optional Android-specific VPN policy file: conf/android_vpn.conf
+        var fileMode = GnbRouteMode.RULE
+        var enableIpv6Route = false
+        val dnsList = linkedSetOf<String>()
+        val allowedApps = linkedSetOf<String>()
+        val disallowedApps = linkedSetOf<String>()
+
+        val androidVpnConf = File(confDir, "android_vpn.conf")
+        if (androidVpnConf.isFile) {
+            androidVpnConf.forEachLine { raw ->
+                val line = raw.substringBefore('#').trim()
+                if (line.isEmpty()) return@forEachLine
+                val parts = line.split(Regex("[\\s=]+"), limit = 2)
+                if (parts.size < 2) return@forEachLine
+                val key = parts[0].trim().lowercase()
+                val value = parts[1].trim()
+                when (key) {
+                    "mode" -> GnbRouteMode.fromString(value)?.let { fileMode = it }
+                    "ipv6_route" -> enableIpv6Route = value.lowercase() in setOf("on", "true", "1", "yes")
+                    "dns" -> value.split(',', ' ').map { it.trim() }.filter { isValidIpv4(it) }.forEach { dnsList.add(it) }
+                    "allowed_apps" -> value.split(',', ' ').map { it.trim() }.filter { it.isNotEmpty() }.forEach { allowedApps.add(it) }
+                    "disallowed_apps" -> value.split(',', ' ').map { it.trim() }.filter { it.isNotEmpty() }.forEach { disallowedApps.add(it) }
+                }
+            }
+        }
+
+        require(!(allowedApps.isNotEmpty() && disallowedApps.isNotEmpty())) {
+            "android_vpn.conf cannot specify both allowed_apps and disallowed_apps"
+        }
+
+        val resolvedMode = modeOverride ?: fileMode
         val localSubnet = GnbRouteEntry(maskNetwork(resolvedIpv4, localPrefix), localPrefix)
         val allRoutes = linkedSetOf(localSubnet).apply { addAll(extraRoutes) }.toList()
+        val resolvedDns = if (dnsList.isNotEmpty()) {
+            dnsList.toList()
+        } else if (resolvedMode == GnbRouteMode.GLOBAL) {
+            DEFAULT_GLOBAL_DNS
+        } else {
+            emptyList()
+        }
 
         return GnbTunSpec(
             nodeId = resolvedNodeId,
@@ -92,7 +155,13 @@ object GnbConfigParser {
             ipv4PrefixLength = localPrefix,
             localIpv6 = ipv4ToGnbIpv6(resolvedIpv4),
             mtu = mtu,
-            routes = allRoutes
+            routes = allRoutes,
+            routeMode = resolvedMode,
+            enableIpv6Route = enableIpv6Route,
+            dnsServers = resolvedDns,
+            allowedApps = allowedApps.toList(),
+            disallowedApps = disallowedApps.toList(),
+            hasDefaultGatewayInRouteConf = hasDefaultGw
         )
     }
 
