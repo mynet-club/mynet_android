@@ -1,0 +1,13 @@
+.DS_Store
+*.iml
+.gradle/
+.idea/
+local.properties
+gnb_android/.cxx/
+gnb_android/build/
+gnb_android/app/build/
+gnb_android/app/.cxx/
+*.apk
+*.aab
+*.o
+*.so

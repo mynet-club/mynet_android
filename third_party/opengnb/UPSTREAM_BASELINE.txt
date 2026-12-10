@@ -1,0 +1,12 @@
+Upstream Repository: https://github.com/opengnb/opengnb.git
+Upstream Version: 1.6.9
+Upstream Commit: e6f876e (ver1.6.9 支持 hot restart, 动态调整日志,若干安全问题修复)
+Export Date: 2026-12-10
+
+Minimal Android Adaptation Patches (2 files):
+1. src/gnb_tun_drv.h: declare extern gnb_tun_drv_t gnb_tun_drv_android under #if defined(__ANDROID__).
+2. src/gnb_core.c: bind gnb_core->drv = &gnb_tun_drv_android under #if defined(__ANDROID__).
+
+All Android-specific driver & JNI bridge code lives outside third_party/opengnb in:
+- gnb_android/app/src/main/cpp/gnb_drv_android.c
+- gnb_android/app/src/main/cpp/gnb_android_jni.c

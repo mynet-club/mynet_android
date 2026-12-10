@@ -1,0 +1,47 @@
+package club.mynet.gnb
+
+import android.net.VpnService
+import android.util.Log
+import java.lang.ref.WeakReference
+
+object GnbNative {
+    private const val TAG = "GnbNative"
+
+    @Volatile
+    private var vpnServiceRef: WeakReference<VpnService>? = null
+
+    init {
+        System.loadLibrary("gnb")
+    }
+
+    fun attachVpnService(service: VpnService?) {
+        vpnServiceRef = if (service != null) WeakReference(service) else null
+    }
+
+    @JvmStatic
+    fun protectSocketFromNative(fd: Int): Boolean {
+        val svc = vpnServiceRef?.get()
+        if (svc == null) {
+            Log.e(TAG, "protectSocketFromNative(fd=$fd): VpnService is null")
+            return false
+        }
+        return try {
+            svc.protect(fd)
+        } catch (e: Exception) {
+            Log.e(TAG, "protectSocketFromNative(fd=$fd) threw exception", e)
+            false
+        }
+    }
+
+    @JvmStatic
+    external fun nativeStart(confDir: String, runDir: String, tunFd: Int): Int
+
+    @JvmStatic
+    external fun nativeStop()
+
+    @JvmStatic
+    external fun nativeIsRunning(): Boolean
+
+    @JvmStatic
+    external fun nativeGetStatusSummary(): String
+}
