@@ -48,11 +48,15 @@ class GnbVpnService : VpnService() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var statusTask: ScheduledFuture<*>? = null
+    private var preserveErrorStatus = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.getStringExtra(EXTRA_ACTION) ?: ACTION_START) {
             ACTION_START -> startGnb()
-            ACTION_STOP -> stopGnb()
+            ACTION_STOP -> {
+                preserveErrorStatus = false
+                stopGnb()
+            }
             ACTION_STATUS -> {
                 val summary = GnbNative.nativeGetStatusSummary()
                 writeStatus(summary)
@@ -79,6 +83,7 @@ class GnbVpnService : VpnService() {
             Log.i(TAG, "GNB already running")
             return
         }
+        preserveErrorStatus = false
 
         val confDir = getConfDir(this)
         val runDir = getRunDir(this)
@@ -88,6 +93,7 @@ class GnbVpnService : VpnService() {
         } catch (e: Exception) {
             val msg = "CONFIG_ERROR: ${e.message}"
             Log.e(TAG, msg, e)
+            preserveErrorStatus = true
             writeStatus(msg)
             stopSelf()
             return
@@ -117,6 +123,7 @@ class GnbVpnService : VpnService() {
         if (pfd == null) {
             val msg = "TUN_ERROR: VpnService.Builder.establish() returned null (permission missing?)"
             Log.e(TAG, msg)
+            preserveErrorStatus = true
             writeStatus(msg)
             stopForegroundCompat()
             stopSelf()
@@ -130,6 +137,7 @@ class GnbVpnService : VpnService() {
         if (rc != 0) {
             val msg = "NATIVE_START_ERROR: rc=$rc"
             Log.e(TAG, msg)
+            preserveErrorStatus = true
             writeStatus(msg)
             GnbNative.attachVpnService(null)
             runCatching { pfd.close() }
@@ -160,7 +168,9 @@ class GnbVpnService : VpnService() {
         }
         tunInterface = null
 
-        writeStatus("STOPPED")
+        if (!preserveErrorStatus) {
+            writeStatus("STOPPED")
+        }
         stopForegroundCompat()
         stopSelf()
         Log.i(TAG, "GNB stopped")
