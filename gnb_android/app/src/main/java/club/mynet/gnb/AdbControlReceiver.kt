@@ -27,6 +27,9 @@ class AdbControlReceiver : BroadcastReceiver() {
                 }
                 val svc = Intent(context, GnbVpnService::class.java)
                     .putExtra(GnbVpnService.EXTRA_ACTION, GnbVpnService.ACTION_START)
+                intent.getStringExtra(GnbVpnService.EXTRA_MODE)?.let { mode ->
+                    svc.putExtra(GnbVpnService.EXTRA_MODE, mode)
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(svc)
                 } else {
