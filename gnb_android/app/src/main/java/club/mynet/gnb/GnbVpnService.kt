@@ -9,9 +9,12 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.system.OsConstants
 import android.util.Log
 import java.io.File
 import java.util.concurrent.Executors
@@ -126,6 +129,10 @@ class GnbVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
+        // Align with WireGuard Android: allow both AF_INET and AF_INET6 dual-stack sockets
+        // even when only IPv4 routes are installed (prevents apps using IPv6 dual-stack sockets from failing).
+        builder.allowFamily(OsConstants.AF_INET)
+        builder.allowFamily(OsConstants.AF_INET6)
 
         if (spec.enableIpv6Route) {
             builder.addAddress(spec.localIpv6, 96)
@@ -137,7 +144,6 @@ class GnbVpnService : VpnService() {
                 for (route in spec.routes) {
                     builder.addRoute(route.network, route.prefixLength)
                 }
-                builder.allowBypass()
             }
             GnbRouteMode.GLOBAL -> {
                 builder.addRoute("0.0.0.0", 0)
@@ -196,6 +202,8 @@ class GnbVpnService : VpnService() {
             return false
         }
 
+        runCatching { setUnderlyingNetworks(null) }
+        writeStatus(formatStatus(GnbNative.nativeGetStatusSummary()))
         registerNetworkMonitor()
         startStatusReporter()
         val modeLabel = spec.routeMode.wireValue.uppercase()
@@ -229,23 +237,34 @@ class GnbVpnService : VpnService() {
 
     private fun registerNetworkMonitor() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                val caps = cm.getNetworkCapabilities(network)
+                if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    Log.d(TAG, "Ignoring VPN/invalid network callback: $network")
+                    return
+                }
                 activeNetwork = network
-                Log.i(TAG, "Underlying network available: $network")
-                runCatching { setUnderlyingNetworks(arrayOf(network)) }
+                Log.i(TAG, "Physical network available: $network")
+                // Use null so Android tracks the system default non-VPN network (Wi-Fi/5G handoff)
+                // without pinning to a stale network or looping onto the VPN itself.
+                runCatching { setUnderlyingNetworks(null) }
             }
 
             override fun onLost(network: Network) {
-                Log.w(TAG, "Underlying network lost: $network")
                 if (activeNetwork == network) {
                     activeNetwork = null
-                    runCatching { setUnderlyingNetworks(null) }
                 }
+                Log.w(TAG, "Physical network lost: $network")
+                runCatching { setUnderlyingNetworks(null) }
             }
         }
         networkCallback = cb
-        runCatching { cm.registerDefaultNetworkCallback(cb) }
+        runCatching { cm.registerNetworkCallback(request, cb) }
     }
 
     private fun unregisterNetworkMonitor() {

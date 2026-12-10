@@ -77,21 +77,34 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 16, 0, 16)
         }
 
-        val btnRow = LinearLayout(this).apply {
+        val btnRow1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
+        val btnRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        fun btnParams() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
 
         val startBtn = Button(this).apply {
             text = "Start"
-            setOnClickListener { requestAndStartVpn() }
+            layoutParams = btnParams()
+            setOnClickListener {
+                statusView.text = "Status: STARTING [${selectedMode.wireValue.uppercase()}]..."
+                requestAndStartVpn()
+            }
         }
 
         val stopBtn = Button(this).apply {
             text = "Stop"
-            setOnClickListener { sendVpnAction(GnbVpnService.ACTION_STOP) }
+            layoutParams = btnParams()
+            setOnClickListener {
+                statusView.text = "Status: STOPPING..."
+                sendVpnAction(GnbVpnService.ACTION_STOP)
+            }
         }
 
         modeBtn = Button(this).apply {
+            layoutParams = btnParams()
             setOnClickListener {
                 selectedMode = if (selectedMode == GnbRouteMode.RULE) GnbRouteMode.GLOBAL else GnbRouteMode.RULE
                 prefs.edit().putString(KEY_ROUTE_MODE, selectedMode.wireValue).apply()
@@ -102,13 +115,14 @@ class MainActivity : AppCompatActivity() {
 
         val refreshBtn = Button(this).apply {
             text = "Refresh"
+            layoutParams = btnParams()
             setOnClickListener { refreshUi() }
         }
 
-        btnRow.addView(startBtn)
-        btnRow.addView(stopBtn)
-        btnRow.addView(modeBtn)
-        btnRow.addView(refreshBtn)
+        btnRow1.addView(startBtn)
+        btnRow1.addView(stopBtn)
+        btnRow2.addView(modeBtn)
+        btnRow2.addView(refreshBtn)
 
         logView = TextView(this).apply {
             typeface = Typeface.MONOSPACE
@@ -127,7 +141,8 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(infoView)
         root.addView(statusView)
-        root.addView(btnRow)
+        root.addView(btnRow1)
+        root.addView(btnRow2)
         root.addView(scroll)
         setContentView(root)
     }
