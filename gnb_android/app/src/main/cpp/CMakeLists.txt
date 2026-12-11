@@ -112,6 +112,7 @@ target_compile_options(gnb PRIVATE
 target_link_options(gnb PRIVATE
     -Wl,--gc-sections
     -Wl,-z,max-page-size=16384
+    -Wl,-z,common-page-size=16384
 )
 
 find_library(log-lib log)

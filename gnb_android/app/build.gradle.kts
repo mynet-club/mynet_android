@@ -21,6 +21,7 @@ android {
         externalNativeBuild {
             cmake {
                 cFlags += listOf("-DGNB_ANDROID_BUILD=1")
+                arguments += listOf("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
             }
         }
     }
