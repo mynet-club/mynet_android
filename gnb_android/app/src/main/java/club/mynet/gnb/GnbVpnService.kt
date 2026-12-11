@@ -475,7 +475,7 @@ class GnbVpnService : VpnService() {
         return builder
             .setContentTitle("MyNet")
             .setContentText(content)
-            .setSmallIcon(android.R.drawable.stat_sys_vp_phone_call)
+            .setSmallIcon(R.drawable.ic_mynet_status)
             .setContentIntent(openPi)
             .addAction(stopAction)
             .setOngoing(true)

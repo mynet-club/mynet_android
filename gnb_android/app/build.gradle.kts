@@ -11,8 +11,8 @@ android {
         applicationId = "club.mynet.gnb"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.6.9-poc1"
+        versionCode = 2
+        versionName = "1.6.9-sprint1"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -62,4 +62,5 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation(files("libs/zxing-core-3.5.3.jar"))
 }

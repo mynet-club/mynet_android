@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Monochrome MN mesh glyph for status bar & Quick Settings tile -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M4,18 L4,6.5 C4,5.6 5.1,5.2 5.7,5.9 L9.5,10.8 L13.3,5.9 C13.9,5.2 15,5.6 15,6.5 L15,18 L13.2,18 L13.2,9.2 L10.2,13.1 C9.8,13.6 9.2,13.6 8.8,13.1 L5.8,9.2 L5.8,18 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M15,7.2 L19.2,15.1 L19.2,6.5 L21,6.5 L21,17.5 C21,18.4 19.9,18.8 19.3,18.1 L15,10.2 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M4.9,18 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M14.1,18 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M20.1,6.5 m-1.7,0 a1.7,1.7 0 1,0 3.4,0 a1.7,1.7 0 1,0 -3.4,0" />
+</vector>
