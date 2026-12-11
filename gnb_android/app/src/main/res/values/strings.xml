@@ -1,3 +1,4 @@
 <resources>
-    <string name="app_name">GNB Android (1.6.9)</string>
+    <string name="app_name">MyNet</string>
+    <string name="tile_label">MyNet</string>
 </resources>
