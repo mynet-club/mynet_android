@@ -1425,9 +1425,36 @@ class MainActivity : AppCompatActivity() {
         authResultView.text = "正在登录..."
         bgExec.execute {
             MynetAgentNative.ensureStarted(applicationContext)
-            // Always pass empty tenantId — gateway resolves zone automatically (matches mynet_gui)
-            val resp = runCatching { JSONObject(MynetAgentNative.nativeLogin(email, pass, "")) }
-                .getOrElse { JSONObject().put("ok", false).put("error", it.message) }
+            // Call in-process localapi /api/v1/wizard/login (identical to http://127.0.0.1:8096/gui/auth/login),
+            // which relays via gateway with X-Original-Host so backend auto-resolves tenant context.
+            val resp = runCatching {
+                val conn = (java.net.URL("http://127.0.0.1:8096/api/v1/wizard/login").openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10000
+                    readTimeout = 20000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                }
+                val body = JSONObject().put("email", email).put("password", pass).toString()
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+                val raw = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                conn.disconnect()
+                val obj = runCatching { JSONObject(raw) }.getOrNull()
+                if (obj != null && obj.optBoolean("success", false)) {
+                    val data = obj.optJSONObject("data")
+                    JSONObject()
+                        .put("ok", true)
+                        .put("email", data?.optString("user_email")?.ifBlank { email } ?: email)
+                        .put("tenant_id", data?.optString("tenant_id") ?: "")
+                } else {
+                    val errMsg = obj?.optString("message")?.ifBlank { raw } ?: "HTTP $code"
+                    JSONObject().put("ok", false).put("error", errMsg)
+                }
+            }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "本地登录服务连接失败") }
+
             uiHandler.post {
                 if (resp.optBoolean("ok", false)) {
                     passwordInput.setText("")
