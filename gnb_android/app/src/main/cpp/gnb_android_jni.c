@@ -363,3 +363,52 @@ Java_club_mynet_gnb_GnbNative_nativeGetStatusSummary(JNIEnv *env, jclass clazz) 
     pthread_mutex_unlock(&g_state_lock);
     return (*env)->NewStringUTF(env, buf);
 }
+
+JNIEXPORT jstring JNICALL
+Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    char buf[16384];
+    size_t off = 0;
+
+    pthread_mutex_lock(&g_state_lock);
+    if (!g_running || NULL == g_gnb_core || NULL == g_gnb_core->ctl_block ||
+        NULL == g_gnb_core->ctl_block->node_zone) {
+        pthread_mutex_unlock(&g_state_lock);
+        return (*env)->NewStringUTF(env, "[]");
+    }
+
+    gnb_ctl_block_t *ctl = g_gnb_core->ctl_block;
+    uint64_t node_num = ctl->node_zone->node_num;
+    uint64_t local_uuid = g_gnb_core->local_node->uuid64;
+
+    off += (size_t)snprintf(buf + off, sizeof(buf) - off, "[");
+    int first = 1;
+    for (uint64_t i = 0; i < node_num && off + 320 < sizeof(buf); i++) {
+        gnb_node_t *n = &ctl->node_zone->node[i];
+        if (n->uuid64 == local_uuid) {
+            continue;
+        }
+        char ip4[GNB_IP6_PORT_STRING_SIZE];
+        gnb_in4_addr_str(&n->tun_addr4, ip4, 0);
+        int direct = (GNB_NODE_STATUS_IPV4_PONG & n->udp_addr_status) ? 1 : 0;
+        long long latency_ms = (long long)(n->addr4_ping_latency_usec / 1000);
+        if (latency_ms < 0) {
+            latency_ms = 0;
+        }
+        off += (size_t)snprintf(buf + off, sizeof(buf) - off,
+                 "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"direct\":%s,\"latency_ms\":%lld,"
+                 "\"rx\":%llu,\"tx\":%llu,\"last_seen\":%llu}",
+                 first ? "" : ",",
+                 (unsigned long long)n->uuid64,
+                 ip4,
+                 direct ? "true" : "false",
+                 latency_ms,
+                 (unsigned long long)n->in_bytes,
+                 (unsigned long long)n->out_bytes,
+                 (unsigned long long)n->addr4_update_ts_sec);
+        first = 0;
+    }
+    snprintf(buf + off, sizeof(buf) - off, "]");
+    pthread_mutex_unlock(&g_state_lock);
+    return (*env)->NewStringUTF(env, buf);
+}

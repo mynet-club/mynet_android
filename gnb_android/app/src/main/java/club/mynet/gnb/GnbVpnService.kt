@@ -46,6 +46,15 @@ class GnbVpnService : VpnService() {
         fun getStatusFile(context: Context): File {
             return File(getRunDir(context), "status.txt")
         }
+
+        fun resolveEffectiveConfDir(context: Context): File {
+            val state = runCatching { MynetAgentNative.getState() }.getOrNull()
+            val agentConf = state?.confDir?.takeIf { it.isNotBlank() }?.let { File(it) }
+            if (agentConf != null && File(agentConf, "node.conf").isFile) {
+                return agentConf
+            }
+            return getConfDir(context)
+        }
     }
 
     private var tunInterface: ParcelFileDescriptor? = null
@@ -103,7 +112,8 @@ class GnbVpnService : VpnService() {
         // Always enter foreground immediately to satisfy startForegroundService() contract on Android 8+
         startForegroundWithNotification("GNB starting...")
 
-        val confDir = getConfDir(this)
+        runCatching { MynetAgentNative.ensureStarted(this) }
+        val confDir = resolveEffectiveConfDir(this)
         val runDir = getRunDir(this)
 
         val spec = try {
@@ -227,6 +237,7 @@ class GnbVpnService : VpnService() {
         }
         tunInterface = null
 
+        runCatching { MynetAgentNative.nativeUpdateVpnStats(false, "", 0, 0, 0L, 0L) }
         if (!preserveErrorStatus) {
             writeStatus("STOPPED")
         }
@@ -278,9 +289,25 @@ class GnbVpnService : VpnService() {
     private fun startStatusReporter() {
         statusTask?.cancel(false)
         statusTask = scheduler.scheduleWithFixedDelay({
-            val summary = formatStatus(GnbNative.nativeGetStatusSummary())
+            val raw = GnbNative.nativeGetStatusSummary()
+            pushStatsToAgent(raw)
+            val summary = formatStatus(raw)
             writeStatus(summary)
         }, 1, 2, TimeUnit.SECONDS)
+    }
+
+    private fun pushStatsToAgent(raw: String) {
+        if (!raw.startsWith("RUNNING")) {
+            runCatching { MynetAgentNative.nativeUpdateVpnStats(false, "", 0, 0, 0L, 0L) }
+            return
+        }
+        val ip = Regex("ip=([0-9.]+)").find(raw)?.groupValues?.getOrNull(1) ?: ""
+        val peersMatch = Regex("peers=(\\d+)/(\\d+)").find(raw)
+        val peersOnline = peersMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val peersTotal = peersMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
+        val rx = Regex("rx=(\\d+)B").find(raw)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+        val tx = Regex("tx=(\\d+)B").find(raw)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+        runCatching { MynetAgentNative.nativeUpdateVpnStats(true, ip, peersOnline, peersTotal, rx, tx) }
     }
 
     private fun formatStatus(nativeSummary: String): String {

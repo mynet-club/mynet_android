@@ -44,4 +44,7 @@ object GnbNative {
 
     @JvmStatic
     external fun nativeGetStatusSummary(): String
+
+    @JvmStatic
+    external fun nativeGetPeersJson(): String
 }

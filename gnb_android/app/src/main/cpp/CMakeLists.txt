@@ -82,6 +82,7 @@ set(GNB_PF_SRCS
 add_library(gnb SHARED
     ${CMAKE_CURRENT_SOURCE_DIR}/gnb_drv_android.c
     ${CMAKE_CURRENT_SOURCE_DIR}/gnb_android_jni.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/mynet_agent_jni.c
     ${GNB_CORE_SRCS}
     ${GNB_PF_SRCS}
     ${GNB_CRYPTO_SRCS}
@@ -114,4 +115,4 @@ target_link_options(gnb PRIVATE
 )
 
 find_library(log-lib log)
-target_link_libraries(gnb ${log-lib})
+target_link_libraries(gnb ${log-lib} dl)
