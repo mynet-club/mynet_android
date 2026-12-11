@@ -297,8 +297,16 @@ class MainActivity : AppCompatActivity() {
             val res = MynetAgentNative.ensureStarted(applicationContext)
             val st = MynetAgentNative.getState()
             readNodeNameFromBundle(st.nodeId)
+            val gwRes = LocalApiClient.getGateway()
+            val gwHost = gwRes.data?.optString("host")?.ifBlank {
+                gwRes.data?.optString("default_host") ?: ""
+            }?.ifBlank { extractHost(st.gateway) } ?: extractHost(st.gateway)
+            val zoneLabel = fetchZoneLabelFromLocalApi()
+            val names = LocalApiClient.getPeerNames(listOfNotNull(st.nodeId.takeIf { it.isNotBlank() }))
+            names.forEach { (id, nm) -> saveNodeName(id, nm) }
+            nodeNamesLoadedOnce = names.isNotEmpty()
             uiHandler.post {
-                updateGatewayDisplay(st.gateway)
+                updateGatewayDisplay(gwHost, zoneLabel)
                 if (st.email.isNotBlank() && emailInput.text.isBlank()) {
                     emailInput.setText(st.email)
                 }
@@ -306,9 +314,6 @@ class MainActivity : AppCompatActivity() {
                     toast("服务初始化提示: ${res.optString("error")}")
                 }
                 refreshUi()
-                if (st.loggedIn && !nodeNamesLoadedOnce) {
-                    prefetchNodeNamesSilently()
-                }
             }
         }
     }
@@ -743,15 +748,18 @@ class MainActivity : AppCompatActivity() {
 
         bgExec.execute {
             MynetAgentNative.ensureStarted(applicationContext)
-            val resp = runCatching { JSONObject(MynetAgentNative.nativeListNodes()) }
-                .getOrElse { JSONObject().put("ok", false).put("error", it.message) }
+            val res = LocalApiClient.getCloudNodes()
             val currentNodeId = MynetAgentNative.getState().nodeId
-            val nodes = parseCloudNodes(resp)
+            val nodes = if (res.ok && res.raw != null) parseCloudNodes(res.raw) else emptyList()
             cacheCloudNodeNames(nodes)
 
             uiHandler.post {
-                if (!resp.optBoolean("ok", false)) {
-                    statusTv.text = "✗ 获取设备失败: ${formatApiError(resp.optString("error"))}"
+                if (!res.ok) {
+                    statusTv.text = if (res.needLogin) {
+                        "登录会话已失效，请前往【设置 → 账号网关】重新登录。"
+                    } else {
+                        "✗ 获取设备失败: ${formatApiError(res.message)}"
+                    }
                     return@post
                 }
                 if (nodes.isEmpty()) {
@@ -1347,12 +1355,25 @@ class MainActivity : AppCompatActivity() {
         qrScanLauncher.launch(Intent(this, QrScanActivity::class.java))
     }
 
-    private fun updateGatewayDisplay(rawGw: String) {
-        val host = extractHost(rawGw).ifBlank { DEFAULT_GATEWAY_HOST }
-        gatewayChipText.text = "当前网关：$host"
-        if (gatewayInput.text.isBlank()) {
-            gatewayInput.setText(host)
+    private fun fetchZoneLabelFromLocalApi(): String {
+        val zRes = LocalApiClient.getZoneContext()
+        val d = zRes.data ?: return ""
+        if (!d.optBoolean("resolved", false)) return ""
+        val name = d.optString("name").ifBlank {
+            if (d.optBoolean("is_default_gateway", false)) "默认网络区" else "网络区"
         }
+        val host = d.optString("gateway_host")
+        return if (host.isNotBlank()) "$name（$host）" else name
+    }
+
+    private fun updateGatewayDisplay(rawGw: String, zoneLabel: String = "") {
+        val host = extractHost(rawGw).ifBlank { DEFAULT_GATEWAY_HOST }
+        gatewayChipText.text = if (zoneLabel.isNotBlank()) {
+            "当前网络区：$zoneLabel"
+        } else {
+            "当前网关：$host"
+        }
+        gatewayInput.setText(host)
     }
 
     private fun extractHost(raw: String): String {
@@ -1397,18 +1418,22 @@ class MainActivity : AppCompatActivity() {
         }
         bgExec.execute {
             MynetAgentNative.ensureStarted(applicationContext)
-            val resp = runCatching { JSONObject(MynetAgentNative.nativeSetGateway(gw)) }
-                .getOrElse { JSONObject().put("ok", false).put("error", it.message) }
+            val res = LocalApiClient.setGateway(gw)
+            if (res.ok) {
+                // Keep embedded WS supervisor aligned with the updated gateway
+                runCatching { MynetAgentNative.nativeSetGateway(gw) }
+            }
+            val host = res.data?.optString("host")?.ifBlank { extractHost(gw) } ?: extractHost(gw)
+            val zoneLabel = if (res.ok) fetchZoneLabelFromLocalApi() else ""
             uiHandler.post {
-                if (resp.optBoolean("ok", false)) {
-                    val norm = resp.optString("gateway")
-                    updateGatewayDisplay(norm)
+                if (res.ok) {
+                    updateGatewayDisplay(host, zoneLabel)
                     editingGateway = false
                     gatewayEditBox.visibility = View.GONE
                     gatewayToggleBtn.text = "修改"
-                    authResultView.text = "✓ 已切换到网关: ${extractHost(norm)}"
+                    authResultView.text = "✓ 已切换到网关: $host"
                 } else {
-                    authResultView.text = "✗ ${formatApiError(resp.optString("error"))}"
+                    authResultView.text = "✗ ${formatApiError(res.message)}"
                 }
                 refreshUi()
             }
@@ -1425,45 +1450,17 @@ class MainActivity : AppCompatActivity() {
         authResultView.text = "正在登录..."
         bgExec.execute {
             MynetAgentNative.ensureStarted(applicationContext)
-            // Call in-process localapi /api/v1/wizard/login (identical to http://127.0.0.1:8096/gui/auth/login),
-            // which relays via gateway with X-Original-Host so backend auto-resolves tenant context.
-            val resp = runCatching {
-                val conn = (java.net.URL("http://127.0.0.1:8096/api/v1/wizard/login").openConnection() as java.net.HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 10000
-                    readTimeout = 20000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "application/json")
-                }
-                val body = JSONObject().put("email", email).put("password", pass).toString()
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
-                val raw = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                conn.disconnect()
-                val obj = runCatching { JSONObject(raw) }.getOrNull()
-                if (obj != null && obj.optBoolean("success", false)) {
-                    val data = obj.optJSONObject("data")
-                    JSONObject()
-                        .put("ok", true)
-                        .put("email", data?.optString("user_email")?.ifBlank { email } ?: email)
-                        .put("tenant_id", data?.optString("tenant_id") ?: "")
-                } else {
-                    val errMsg = obj?.optString("message")?.ifBlank { raw } ?: "HTTP $code"
-                    JSONObject().put("ok", false).put("error", errMsg)
-                }
-            }.getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "本地登录服务连接失败") }
-
+            val res = LocalApiClient.login(email, pass)
             uiHandler.post {
-                if (resp.optBoolean("ok", false)) {
+                if (res.ok) {
                     passwordInput.setText("")
-                    authResultView.text = "✓ 登录成功: ${resp.optString("email", email)}"
+                    val loggedEmail = res.data?.optString("user_email")?.ifBlank { email } ?: email
+                    authResultView.text = "✓ 登录成功: $loggedEmail"
                     toast("登录成功")
                     prefetchNodeNamesSilently()
                     refreshUi()
                 } else {
-                    val friendly = formatApiError(resp.optString("error"))
+                    val friendly = formatApiError(res.message)
                     val hint = if (friendly.contains("租户") || friendly.contains("网络区")) {
                         "\n提示：请点击上方「修改」将网关切换为你的专属网络区域名（如 <slug>.mynet.club）。"
                     } else ""
@@ -1476,9 +1473,9 @@ class MainActivity : AppCompatActivity() {
     private fun runLogout() {
         bgExec.execute {
             MynetAgentNative.ensureStarted(applicationContext)
-            MynetAgentNative.nativeLogout()
+            val res = LocalApiClient.logout()
             uiHandler.post {
-                authResultView.text = "已退出登录"
+                authResultView.text = if (res.ok) "已退出登录" else "退出提示: ${formatApiError(res.message)}"
                 refreshUi()
             }
         }
@@ -1569,10 +1566,14 @@ class MainActivity : AppCompatActivity() {
     private fun prefetchNodeNamesSilently() {
         nodeNamesLoadedOnce = true
         bgExec.execute {
-            val resp = runCatching { JSONObject(MynetAgentNative.nativeListNodes()) }.getOrNull() ?: return@execute
-            if (!resp.optBoolean("ok", false)) return@execute
-            val nodes = parseCloudNodes(resp)
-            cacheCloudNodeNames(nodes)
+            val names = LocalApiClient.getPeerNames()
+            names.forEach { (id, nm) -> saveNodeName(id, nm) }
+            if (names.isEmpty()) {
+                val res = LocalApiClient.getCloudNodes()
+                if (res.ok && res.raw != null) {
+                    cacheCloudNodeNames(parseCloudNodes(res.raw))
+                }
+            }
             uiHandler.post { refreshUi() }
         }
     }
