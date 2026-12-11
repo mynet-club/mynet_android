@@ -35,6 +35,7 @@ import androidx.core.view.WindowInsetsCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
@@ -42,16 +43,34 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val PREFS_NAME = "mynet_prefs"
         private const val KEY_ROUTE_MODE = "route_mode"
+        private const val KEY_NODE_NAME_PREFIX = "node_name_"
+        private const val DEFAULT_GATEWAY_HOST = "gw.mynet.club"
     }
 
     private enum class AppProxyMode { ALL, ALLOW, DENY }
+
+    private data class CloudNodeItem(
+        val nodeId: String,
+        val name: String,
+        val virtualIp: String,
+        val vpnType: String,
+        val statusCode: Int,       // -1=unconfigured, 0=disabled, 1=enabled(offline), 2=online, 99=maintenance
+        val statusLabel: String,
+        val isAvailable: Boolean,  // true if unconfigured (-1)
+        val isInUse: Boolean       // true if configured/online (1, 2, 99)
+    )
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val bgExec = Executors.newSingleThreadExecutor()
 
     private var selectedMode: GnbRouteMode = GnbRouteMode.RULE
-    private var activeTab = 0
-    private var settingsSubTab = 0
+    private var activeTab = 0          // 0=连接, 1=设置
+    private var settingsSubTab = 0     // 0=设备绑定, 1=账号网关, 2=网络分流, 3=诊断日志
+    private var editingGateway = false
+    private var nodeNamesLoadedOnce = false
+
+    // Local cache: nodeId -> node_name (used for Home hero card & Peers cards)
+    private val nodeNameCache = ConcurrentHashMap<String, String>()
 
     // Throughput delta state
     private var lastRxBytes: Long = -1L
@@ -63,16 +82,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topSubtitleView: TextView
     private lateinit var topIpPill: TextView
 
-    // Main tab containers & bottom nav buttons
+    // Main tab containers & bottom nav buttons (2 tabs: 连接 / 设置)
     private lateinit var tabConnect: View
-    private lateinit var tabDevices: View
     private lateinit var tabSettings: View
     private lateinit var navBtns: List<Button>
 
-    // Tab 0 (Connect) views
+    // Tab 0 (Connect + integrated Devices/Peers) views
     private lateinit var onboardingCard: LinearLayout
     private lateinit var bundleBanner: LinearLayout
     private lateinit var connectBadgeView: TextView
+    private lateinit var nodeNameTitleView: TextView
     private lateinit var virtualIpView: TextView
     private lateinit var connectMetaView: TextView
     private lateinit var connectToggleBtn: Button
@@ -85,22 +104,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeRuleBtn: Button
     private lateinit var modeGlobalBtn: Button
     private lateinit var modeHintView: TextView
-
-    // Tab 1 (Devices) views
     private lateinit var peersCountHeader: TextView
     private lateinit var peersContainer: LinearLayout
-    private lateinit var nodesStatusView: TextView
-    private lateinit var nodesListContainer: LinearLayout
 
-    // Tab 2 (Settings) horizontal sub-tabs & panels
+    // Tab 1 (Settings) horizontal sub-tabs & panels
     private lateinit var settingsSubBtns: List<Button>
     private lateinit var settingsSubPanels: List<View>
     private lateinit var tokenInput: EditText
     private lateinit var tokenResultView: TextView
+    private lateinit var gatewayChipText: TextView
+    private lateinit var gatewayToggleBtn: TextView
+    private lateinit var gatewayEditBox: LinearLayout
     private lateinit var gatewayInput: EditText
     private lateinit var emailInput: EditText
     private lateinit var passwordInput: EditText
-    private lateinit var tenantInput: EditText
     private lateinit var authResultView: TextView
     private lateinit var appModeBtns: List<Button>
     private lateinit var appPickBtn: Button
@@ -128,7 +145,7 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         val raw = result.data?.getStringExtra(QrScanActivity.EXTRA_SCAN_RESULT) ?: ""
         if (raw.isNotBlank()) {
-            switchTab(2)
+            switchTab(1)
             switchSettingsSubTab(0)
             tokenInput.setText(raw.trim())
             toast("扫码成功，已填入配对信息")
@@ -146,19 +163,20 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         supportActionBar?.hide()
 
-        // Seamless dark status bar matching the branded Title area
+        @Suppress("DEPRECATION")
         window.statusBarColor = Color.parseColor("#0F172A")
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
 
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         selectedMode = GnbRouteMode.fromString(prefs.getString(KEY_ROUTE_MODE, null)) ?: GnbRouteMode.RULE
+        loadCachedNodeNames(prefs)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#F1F5F9"))
         }
 
-        // Branded Title Area (header)
+        // Branded Title Area
         val headerBg = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             intArrayOf(Color.parseColor("#0F172A"), Color.parseColor("#1E293B"))
@@ -237,27 +255,26 @@ class MainActivity : AppCompatActivity() {
         }
 
         tabConnect = buildConnectTab(prefs)
-        tabDevices = buildDevicesTab()
         tabSettings = buildSettingsTab()
         contentHost.addView(tabConnect)
-        contentHost.addView(tabDevices)
         contentHost.addView(tabSettings)
 
+        // Clean 2-Tab Bottom Navigation: 连接 / 设置
         val navBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.WHITE)
             elevation = 10f
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
         }
-        val labels = listOf("连接", "设备", "设置")
+        val labels = listOf("连接", "设置")
         navBtns = labels.mapIndexed { idx, label ->
             Button(this).apply {
                 text = label
-                textSize = 13.5f
+                textSize = 14f
                 isAllCaps = false
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(4)
-                    marginEnd = dp(4)
+                    marginStart = dp(6)
+                    marginEnd = dp(6)
                 }
                 setOnClickListener { switchTab(idx) }
             }.also { navBar.addView(it) }
@@ -266,11 +283,10 @@ class MainActivity : AppCompatActivity() {
         root.addView(contentHost)
         root.addView(navBar)
 
-        // Apply system bar insets cleanly: top inset goes to dark header, bottom inset to navBar
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             topBar.setPadding(dp(16), bars.top + dp(10), dp(14), dp(12))
-            navBar.setPadding(dp(10), dp(6), dp(10), bars.bottom + dp(6))
+            navBar.setPadding(dp(12), dp(6), dp(12), bars.bottom + dp(6))
             insets
         }
 
@@ -280,20 +296,19 @@ class MainActivity : AppCompatActivity() {
         bgExec.execute {
             val res = MynetAgentNative.ensureStarted(applicationContext)
             val st = MynetAgentNative.getState()
+            readNodeNameFromBundle(st.nodeId)
             uiHandler.post {
-                if (st.gateway.isNotBlank() && gatewayInput.text.isBlank()) {
-                    gatewayInput.setText(st.gateway)
-                }
+                updateGatewayDisplay(st.gateway)
                 if (st.email.isNotBlank() && emailInput.text.isBlank()) {
                     emailInput.setText(st.email)
-                }
-                if (st.tenantId.isNotBlank() && tenantInput.text.isBlank()) {
-                    tenantInput.setText(st.tenantId)
                 }
                 if (!res.optBoolean("ok", true)) {
                     toast("服务初始化提示: ${res.optString("error")}")
                 }
                 refreshUi()
+                if (st.loggedIn && !nodeNamesLoadedOnce) {
+                    prefetchNodeNamesSilently()
+                }
             }
         }
     }
@@ -311,8 +326,7 @@ class MainActivity : AppCompatActivity() {
     private fun switchTab(idx: Int) {
         activeTab = idx
         tabConnect.visibility = if (idx == 0) View.VISIBLE else View.GONE
-        tabDevices.visibility = if (idx == 1) View.VISIBLE else View.GONE
-        tabSettings.visibility = if (idx == 2) View.VISIBLE else View.GONE
+        tabSettings.visibility = if (idx == 1) View.VISIBLE else View.GONE
         navBtns.forEachIndexed { i, b ->
             if (i == idx) {
                 b.background = roundBg("#1D4ED8", 10)
@@ -344,7 +358,7 @@ class MainActivity : AppCompatActivity() {
         if (subIdx == 3) refreshUi()
     }
 
-    // ── Tab 0: Connect ──────────────────────────────────────────
+    // ── Tab 0: Connect (Integrated Device Switcher + Peers) ─────
 
     private fun buildConnectTab(prefs: android.content.SharedPreferences): View {
         val scroll = ScrollView(this)
@@ -353,7 +367,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
 
-        // Onboarding card (only visible before node is claimed)
+        // Onboarding card (visible before any node is bound)
         onboardingCard = makeCard().apply {
             background = roundBg("#EFF6FF", 14)
             visibility = View.GONE
@@ -365,7 +379,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#1E3A8A"))
         })
         onboardingCard.addView(TextView(this).apply {
-            text = "当前设备尚未绑定到组网网络。扫码认领或登录账号即可 30 秒完成配置。"
+            text = "当前手机尚未绑定设备。扫码认领或登录账号选择空闲节点，30 秒即可安全组网。"
             textSize = 13f
             setTextColor(Color.parseColor("#334155"))
             setPadding(0, dp(6), 0, dp(12))
@@ -392,7 +406,7 @@ class MainActivity : AppCompatActivity() {
                 marginStart = dp(6)
             }
             setOnClickListener {
-                switchTab(2)
+                switchTab(1)
                 switchSettingsSubTab(1)
                 emailInput.requestFocus()
             }
@@ -433,40 +447,82 @@ class MainActivity : AppCompatActivity() {
         bundleBanner.addView(bannerRow)
         col.addView(bundleBanner)
 
-        // Hero status card
+        // Hero status + current device card (with Switch Device & Sync buttons)
         val heroCard = makeCard()
+        val heroTopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         connectBadgeView = TextView(this).apply {
             text = "● 未连接"
-            textSize = 20f
+            textSize = 18f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#64748B"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val syncPillBtn = TextView(this).apply {
+            text = "同步"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0369A1"))
+            background = roundBg("#E0F2FE", 10)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) }
+            setOnClickListener { runSyncBundle() }
+        }
+        val switchDeviceBtn = TextView(this).apply {
+            text = "切换 / 添加设备"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#1D4ED8"))
+            background = roundBg("#DBEAFE", 10)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener { openDeviceSwitcherDialog() }
+        }
+        heroTopRow.addView(connectBadgeView)
+        heroTopRow.addView(syncPillBtn)
+        heroTopRow.addView(switchDeviceBtn)
+        heroCard.addView(heroTopRow)
+
+        // Prominent Node Name (instead of raw ID)
+        nodeNameTitleView = TextView(this).apply {
+            text = "未绑定设备"
+            textSize = 19f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0F172A"))
+            setPadding(0, dp(8), 0, 0)
+        }
+        heroCard.addView(nodeNameTitleView)
+
         virtualIpView = TextView(this).apply {
             text = ""
-            textSize = 24f
+            textSize = 21f
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            setTextColor(Color.parseColor("#0F172A"))
-            setPadding(0, dp(6), 0, 0)
+            setTextColor(Color.parseColor("#1D4ED8"))
+            setPadding(0, dp(2), 0, 0)
             visibility = View.GONE
             setOnClickListener {
                 val ip = text.toString().trim()
                 if (ip.isNotEmpty()) copyToClipboard("MyNet 虚拟 IP", ip)
             }
         }
+        heroCard.addView(virtualIpView)
+
         connectMetaView = TextView(this).apply {
-            text = "尚未绑定设备"
-            textSize = 13f
-            setTextColor(Color.parseColor("#475569"))
+            text = ""
+            textSize = 12f
+            setTextColor(Color.parseColor("#64748B"))
             setPadding(0, dp(4), 0, 0)
         }
         heartbeatView = TextView(this).apply {
             text = "控制面初始化中..."
             textSize = 12f
             setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, dp(4), 0, 0)
+            setPadding(0, dp(3), 0, 0)
         }
-        heroCard.addView(connectBadgeView)
-        heroCard.addView(virtualIpView)
         heroCard.addView(connectMetaView)
         heroCard.addView(heartbeatView)
 
@@ -495,6 +551,7 @@ class MainActivity : AppCompatActivity() {
         heroCard.addView(metricTotalView)
         col.addView(heroCard)
 
+        // Primary Connect / Disconnect Button
         connectToggleBtn = Button(this).apply {
             text = "一键连接"
             textSize = 17f
@@ -503,10 +560,10 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             background = roundBg("#16A34A", 14)
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(54)
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)
             ).apply {
-                topMargin = dp(14)
-                bottomMargin = dp(14)
+                topMargin = dp(12)
+                bottomMargin = dp(12)
             }
             setOnClickListener {
                 if (GnbNative.nativeIsRunning()) {
@@ -515,8 +572,7 @@ class MainActivity : AppCompatActivity() {
                     val effConf = GnbVpnService.resolveEffectiveConfDir(this@MainActivity)
                     if (!File(effConf, "node.conf").isFile) {
                         toast("请先绑定设备后再连接")
-                        switchTab(2)
-                        switchSettingsSubTab(0)
+                        openDeviceSwitcherDialog()
                         return@setOnClickListener
                     }
                     requestAndStartVpn()
@@ -525,11 +581,12 @@ class MainActivity : AppCompatActivity() {
         }
         col.addView(connectToggleBtn)
 
+        // Routing Mode card
         val modeCard = makeCard()
         modeCard.addView(sectionTitle("路由模式"))
         val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(8), 0, 0)
         }
         modeRuleBtn = Button(this).apply {
             text = "智能分流"
@@ -571,11 +628,29 @@ class MainActivity : AppCompatActivity() {
         modeHintView = TextView(this).apply {
             textSize = 12f
             setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(6), 0, 0)
         }
         modeCard.addView(modeHintView)
         updateModeButtons()
         col.addView(modeCard)
+
+        // Integrated Live Mesh Peers Card (moved from old Devices tab)
+        val peersCard = makeCard().apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12)
+        }
+        peersCountHeader = sectionTitle("在线互联设备")
+        peersCard.addView(peersCountHeader)
+        peersCard.addView(TextView(this).apply {
+            text = "点击任意设备卡片可复制其虚拟 IP"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#64748B"))
+            setPadding(0, dp(2), 0, dp(8))
+        })
+        peersContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        peersCard.addView(peersContainer)
+        col.addView(peersCard)
 
         scroll.addView(col)
         return scroll
@@ -617,83 +692,211 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ── Tab 1: Devices ──────────────────────────────────────────
+    // ── Safe Device Switcher Dialog (Available by default, Confirm Takeover) ──
 
-    private fun buildDevicesTab(): View {
-        val scroll = ScrollView(this)
-        val col = LinearLayout(this).apply {
+    private fun openDeviceSwitcherDialog() {
+        val st = MynetAgentNative.getState()
+        if (!st.loggedIn) {
+            AlertDialog.Builder(this)
+                .setTitle("切换 / 添加设备")
+                .setMessage("当前未登录账号。你可以扫码绑定新设备，或先登录账号从云端选择空闲节点。")
+                .setPositiveButton("扫码绑定") { _, _ -> launchBuiltInScanner() }
+                .setNeutralButton("去登录账号") { _, _ ->
+                    switchTab(1)
+                    switchSettingsSubTab(1)
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            return
+        }
+
+        val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setPadding(dp(18), dp(12), dp(18), dp(8))
         }
-
-        val peersCard = makeCard()
-        peersCountHeader = sectionTitle("在线互联设备")
-        peersCard.addView(peersCountHeader)
-        peersCard.addView(TextView(this).apply {
-            text = "点击任意设备卡片可复制其虚拟 IP"
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, dp(2), 0, dp(8))
-        })
-        peersContainer = LinearLayout(this).apply {
+        val statusTv = TextView(this).apply {
+            text = "正在加载云端设备列表..."
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#475569"))
+            setPadding(0, 0, 0, dp(10))
+        }
+        val listHost = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
-        peersCard.addView(peersContainer)
-        col.addView(peersCard)
+        val scroll = ScrollView(this).apply {
+            addView(listHost)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(340)
+            )
+        }
+        container.addView(statusTv)
+        container.addView(scroll)
 
-        val cloudCard = makeCard().apply {
-            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12)
-        }
-        cloudCard.addView(sectionTitle("云端设备与配置"))
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, dp(8))
-        }
-        val syncBtn = Button(this).apply {
-            text = "同步最新配置"
-            textSize = 13f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = roundBg("#0284C7", 10)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("选择或切换设备")
+            .setView(container)
+            .setNeutralButton("扫码绑定") { _, _ -> launchBuiltInScanner() }
+            .setNegativeButton("关闭", null)
+            .create()
+        dialog.show()
+
+        bgExec.execute {
+            MynetAgentNative.ensureStarted(applicationContext)
+            val resp = runCatching { JSONObject(MynetAgentNative.nativeListNodes()) }
+                .getOrElse { JSONObject().put("ok", false).put("error", it.message) }
+            val currentNodeId = MynetAgentNative.getState().nodeId
+            val nodes = parseCloudNodes(resp)
+            cacheCloudNodeNames(nodes)
+
+            uiHandler.post {
+                if (!resp.optBoolean("ok", false)) {
+                    statusTv.text = "✗ 获取设备失败: ${formatApiError(resp.optString("error"))}"
+                    return@post
+                }
+                if (nodes.isEmpty()) {
+                    statusTv.text = "当前账号暂无设备，请在控制台创建设备后重试。"
+                    return@post
+                }
+                renderDeviceSwitcherList(dialog, statusTv, listHost, nodes, currentNodeId, showAll = false)
             }
-            setOnClickListener { runSyncBundle() }
         }
-        val listBtn = Button(this).apply {
-            text = "切换云端设备"
-            textSize = 13f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = roundBg("#1D4ED8", 10)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(6)
-            }
-            setOnClickListener { runFetchNodes() }
-        }
-        btnRow.addView(syncBtn)
-        btnRow.addView(listBtn)
-        cloudCard.addView(btnRow)
-
-        nodesStatusView = TextView(this).apply {
-            text = "登录后可从云端拉取设备列表并一键切换本机绑定。"
-            textSize = 12f
-            setTextColor(Color.parseColor("#64748B"))
-        }
-        cloudCard.addView(nodesStatusView)
-
-        nodesListContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(8), 0, 0)
-        }
-        cloudCard.addView(nodesListContainer)
-        col.addView(cloudCard)
-
-        scroll.addView(col)
-        return scroll
     }
 
-    // ── Tab 2: Settings (Horizontal Sub-Tabs) ───────────────────
+    private fun renderDeviceSwitcherList(
+        dialog: AlertDialog,
+        statusTv: TextView,
+        listHost: LinearLayout,
+        allNodes: List<CloudNodeItem>,
+        currentNodeId: String,
+        showAll: Boolean
+    ) {
+        listHost.removeAllViews()
+        val availableOrCurrent = allNodes.filter { it.nodeId == currentNodeId || it.isAvailable }
+        val inUseOthers = allNodes.filter { it.nodeId != currentNodeId && !it.isAvailable }
+        val visible = if (showAll) allNodes else availableOrCurrent
+
+        statusTv.text = if (showAll) {
+            "显示全部 ${allNodes.size} 台设备（接管「使用中」节点需二次确认）"
+        } else {
+            "默认仅显示空闲可用节点（${availableOrCurrent.size} 台），已隐藏 ${inUseOthers.size} 台他人/已配置设备以防误抢"
+        }
+
+        if (visible.isEmpty()) {
+            listHost.addView(TextView(this).apply {
+                text = "当前没有空闲未配置节点。\n建议在控制台新建一个手机节点，或展开下方全部列表接管已有节点。"
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#64748B"))
+                setPadding(dp(4), dp(8), dp(4), dp(12))
+            })
+        } else {
+            for (item in visible) {
+                val isCurrent = item.nodeId == currentNodeId
+                val bgHex = when {
+                    isCurrent -> "#DCFCE7"
+                    item.isAvailable -> "#EFF6FF"
+                    else -> "#FFF7ED"
+                }
+                val badgeHex = when {
+                    isCurrent -> "#15803D"
+                    item.isAvailable -> "#1D4ED8"
+                    else -> "#C2410C"
+                }
+                val badgeText = when {
+                    isCurrent -> "当前本机"
+                    item.isAvailable -> "可用"
+                    else -> item.statusLabel
+                }
+
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = roundBg(bgHex, 10)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                    setOnClickListener {
+                        if (isCurrent) {
+                            toast("当前已绑定此设备")
+                            dialog.dismiss()
+                        } else if (item.isInUse) {
+                            confirmTakeoverNode(dialog, item)
+                        } else {
+                            dialog.dismiss()
+                            runClaimNode(item.nodeId, item.name)
+                        }
+                    }
+                }
+                val left = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                left.addView(TextView(this).apply {
+                    text = item.name
+                    textSize = 14f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#0F172A"))
+                })
+                left.addView(TextView(this).apply {
+                    text = "IP: ${item.virtualIp.ifBlank { "待分配" }} · ID ${item.nodeId}"
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor("#475569"))
+                    setPadding(0, dp(2), 0, 0)
+                })
+                val badge = TextView(this).apply {
+                    text = badgeText
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor(badgeHex))
+                }
+                row.addView(left)
+                row.addView(badge)
+                listHost.addView(row)
+            }
+        }
+
+        if (inUseOthers.isNotEmpty()) {
+            val toggleBtn = Button(this).apply {
+                text = if (showAll) {
+                    "▴ 仅显示空闲可用节点"
+                } else {
+                    "▾ 展开全部节点（含 ${inUseOthers.size} 台已配置 / 在线设备）"
+                }
+                textSize = 12f
+                isAllCaps = false
+                setTextColor(Color.parseColor("#475569"))
+                background = roundBg("#F1F5F9", 8)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(4) }
+                setOnClickListener {
+                    renderDeviceSwitcherList(dialog, statusTv, listHost, allNodes, currentNodeId, !showAll)
+                }
+            }
+            listHost.addView(toggleBtn)
+        }
+    }
+
+    private fun confirmTakeoverNode(parentDialog: AlertDialog, item: CloudNodeItem) {
+        AlertDialog.Builder(this)
+            .setTitle("高危操作：确认取代该节点？")
+            .setMessage(
+                "节点「${item.name}」当前处于【${item.statusLabel}】状态，可能正被其他设备使用。\n\n" +
+                    "强行接管将在本机重新生成密钥并覆盖云端公钥，原设备将立即断网失效。\n\n" +
+                    "确定要取代并绑定到本机吗？"
+            )
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确认取代") { _, _ ->
+                parentDialog.dismiss()
+                runClaimNode(item.nodeId, item.name)
+            }
+            .show()
+    }
+
+    // ── Tab 1: Settings (Horizontal Sub-Tabs) ───────────────────
 
     private fun buildSettingsTab(): View {
         val wrapper = LinearLayout(this).apply {
@@ -704,7 +907,6 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Horizontal Segmented Tab Bar
         val subBarHost = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.WHITE)
@@ -764,20 +966,36 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
+
+        // Key-security & QR source explanation card
+        val guideCard = makeCard().apply {
+            background = roundBg("#EFF6FF", 12)
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(12)
+        }
+        guideCard.addView(TextView(this).apply {
+            text = "配对码获取与本地密钥安全说明"
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#1E3A8A"))
+        })
+        guideCard.addView(TextView(this).apply {
+            text = "1. 获取方式：在 PC 端 MyNet 桌面端 / 控制台 →「我的设备」→ 目标节点详情 → 点击「签发装机令牌」，获取 10 分钟有效的一次性配对码或本地生成的二维码。\n" +
+                "2. 私钥零上云：二维码与配对码仅含「网关地址 + 一次性认领票据」，绝不包含私钥；本机扫码后将在手机本地离线生成 Ed25519 密钥对，仅上传公钥完成绑定，私钥永不离机。"
+            textSize = 12f
+            setTextColor(Color.parseColor("#334155"))
+            setPadding(0, dp(6), 0, 0)
+        })
+        col.addView(guideCard)
+
         val tokenCard = makeCard()
         tokenCard.addView(sectionTitle("扫码 / 配对码免登录绑定"))
-        tokenCard.addView(TextView(this).apply {
-            text = "使用内置相机扫码，或粘贴控制台生成的 64 位配对码 / 认领命令 / 二维码链接，本机将自动生成密钥并完成配置。"
-            textSize = 12.5f
-            setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, dp(6), 0, dp(10))
-        })
         tokenInput = EditText(this).apply {
-            hint = "粘贴配对码 / mynet install ... / 二维码链接"
+            hint = "粘贴 64 位配对码 / mynet node claim --token ... / mynet://claim?..."
             textSize = 13f
             minLines = 3
             maxLines = 5
             gravity = Gravity.TOP or Gravity.START
+            setPadding(dp(8), dp(10), dp(8), dp(8))
         }
         tokenCard.addView(tokenInput)
 
@@ -849,79 +1067,123 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
         val authCard = makeCard()
-        authCard.addView(sectionTitle("账号与网关"))
+        authCard.addView(sectionTitle("登录 MyNet"))
         authCard.addView(TextView(this).apply {
-            text = "登录账号后可在【设备】页直接拉取并切换云端设备。"
+            text = "按网关域名自动识别所属网络区，无需手动填写网络区 ID。"
             textSize = 12f
             setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, dp(4), 0, dp(8))
+            setPadding(0, dp(4), 0, dp(10))
         })
+
+        // Collapsible Gateway Chip Row (matches mynet_gui MynetLoginDialog)
+        val gwChipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundBg("#EFF6FF", 10)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        gatewayChipText = TextView(this).apply {
+            text = "当前网关：$DEFAULT_GATEWAY_HOST"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#1D4ED8"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        gatewayToggleBtn = TextView(this).apply {
+            text = "修改"
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#2563EB"))
+            setPadding(dp(8), dp(2), dp(4), dp(2))
+            setOnClickListener {
+                editingGateway = !editingGateway
+                gatewayEditBox.visibility = if (editingGateway) View.VISIBLE else View.GONE
+                text = if (editingGateway) "收起" else "修改"
+            }
+        }
+        gwChipRow.addView(gatewayChipText)
+        gwChipRow.addView(gatewayToggleBtn)
+        authCard.addView(gwChipRow)
+
+        // Hidden by default; expands only when user taps "修改"
+        gatewayEditBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundBg("#F8FAFC", 10)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+            visibility = View.GONE
+        }
         gatewayInput = EditText(this).apply {
-            hint = "网关地址（如 https://gw.mynet.club）"
-            textSize = 13.5f
+            hint = "输入网关域名，如 gw.mynet.club"
+            textSize = 13f
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
         }
+        val applyGwBtn = Button(this).apply {
+            text = "应用"
+            textSize = 12.5f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = roundBg("#1D4ED8", 8)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            setOnClickListener { runSaveGateway() }
+        }
+        gatewayEditBox.addView(gatewayInput)
+        gatewayEditBox.addView(applyGwBtn)
+        authCard.addView(gatewayEditBox)
+
+        // Clean Email + Password only (no tenant ID field)
         emailInput = EditText(this).apply {
             hint = "账号邮箱"
-            textSize = 13.5f
+            textSize = 14f
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
         }
         passwordInput = EditText(this).apply {
             hint = "密码"
-            textSize = 13.5f
+            textSize = 14f
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             transformationMethod = PasswordTransformationMethod.getInstance()
         }
-        tenantInput = EditText(this).apply {
-            hint = "网络区 ID（可选，通用网关通常自动识别）"
-            textSize = 13f
-            isSingleLine = true
-            inputType = InputType.TYPE_CLASS_NUMBER
-        }
-        authCard.addView(gatewayInput)
         authCard.addView(emailInput)
         authCard.addView(passwordInput)
-        authCard.addView(tenantInput)
 
         val authBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
-        }
-        val saveGwBtn = Button(this).apply {
-            text = "保存网关"
-            textSize = 13f
-            isAllCaps = false
-            background = roundBg("#E2E8F0", 10)
-            setTextColor(Color.parseColor("#1E293B"))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-            }
-            setOnClickListener { runSaveGateway() }
+            setPadding(0, dp(12), 0, 0)
         }
         val loginBtn = Button(this).apply {
             text = "登录"
-            textSize = 13f
+            textSize = 14f
             isAllCaps = false
             setTextColor(Color.WHITE)
             background = roundBg("#1D4ED8", 10)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.2f).apply {
-                marginEnd = dp(6)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.6f).apply {
+                marginEnd = dp(8)
             }
             setOnClickListener { runLogin() }
         }
         val logoutBtn = Button(this).apply {
-            text = "退出"
+            text = "退出登录"
             textSize = 13f
             isAllCaps = false
             background = roundBg("#E2E8F0", 10)
             setTextColor(Color.parseColor("#334155"))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { runLogout() }
         }
-        authBtnRow.addView(saveGwBtn)
         authBtnRow.addView(loginBtn)
         authBtnRow.addView(logoutBtn)
         authCard.addView(authBtnRow)
@@ -945,7 +1207,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
 
-        // App split card
         val appCard = makeCard()
         appCard.addView(sectionTitle("应用分流"))
         val appModeRow = LinearLayout(this).apply {
@@ -983,7 +1244,6 @@ class MainActivity : AppCompatActivity() {
         appCard.addView(appPickBtn)
         col.addView(appCard)
 
-        // Advanced network card
         val advCard = makeCard().apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12)
         }
@@ -1087,25 +1347,39 @@ class MainActivity : AppCompatActivity() {
         qrScanLauncher.launch(Intent(this, QrScanActivity::class.java))
     }
 
+    private fun updateGatewayDisplay(rawGw: String) {
+        val host = extractHost(rawGw).ifBlank { DEFAULT_GATEWAY_HOST }
+        gatewayChipText.text = "当前网关：$host"
+        if (gatewayInput.text.isBlank()) {
+            gatewayInput.setText(host)
+        }
+    }
+
+    private fun extractHost(raw: String): String {
+        val s = raw.trim()
+        if (s.isEmpty()) return ""
+        return runCatching {
+            val normalized = if (s.contains("://")) s else "https://$s"
+            java.net.URI(normalized).host ?: s
+        }.getOrDefault(s)
+    }
+
     private fun runClaimToken() {
         val raw = tokenInput.text.toString().trim()
         if (raw.isEmpty()) {
             toast("请先扫码或粘贴配对码")
             return
         }
-        tokenResultView.text = "正在生成本机密钥并向网关绑定设备..."
+        tokenResultView.text = "正在本机生成 Ed25519 密钥并向网关绑定..."
         bgExec.execute {
             MynetAgentNative.ensureStarted(applicationContext)
-            val gwText = gatewayInput.text.toString().trim()
-            if (gwText.isNotEmpty() && !raw.contains("://")) {
-                MynetAgentNative.nativeSetGateway(gwText)
-            }
             val resp = runCatching { JSONObject(MynetAgentNative.nativeClaimToken(raw)) }
                 .getOrElse { JSONObject().put("ok", false).put("error", it.message) }
+            val nid = resp.optString("node_id")
+            if (nid.isNotBlank()) readNodeNameFromBundle(nid)
             uiHandler.post {
                 if (resp.optBoolean("ok", false)) {
-                    val nid = resp.optString("node_id")
-                    tokenResultView.text = "✓ 绑定成功（设备 $nid），正在跳转连接页..."
+                    tokenResultView.text = "✓ 绑定成功（设备 ${displayNodeName(nid)}），正在跳转连接页..."
                     toast("设备绑定完成")
                     switchTab(0)
                 } else {
@@ -1118,7 +1392,7 @@ class MainActivity : AppCompatActivity() {
     private fun runSaveGateway() {
         val gw = gatewayInput.text.toString().trim()
         if (gw.isEmpty()) {
-            toast("请输入网关地址")
+            toast("请输入网关域名")
             return
         }
         bgExec.execute {
@@ -1128,8 +1402,11 @@ class MainActivity : AppCompatActivity() {
             uiHandler.post {
                 if (resp.optBoolean("ok", false)) {
                     val norm = resp.optString("gateway")
-                    gatewayInput.setText(norm)
-                    authResultView.text = "✓ 网关已保存: $norm"
+                    updateGatewayDisplay(norm)
+                    editingGateway = false
+                    gatewayEditBox.visibility = View.GONE
+                    gatewayToggleBtn.text = "修改"
+                    authResultView.text = "✓ 已切换到网关: ${extractHost(norm)}"
                 } else {
                     authResultView.text = "✗ ${formatApiError(resp.optString("error"))}"
                 }
@@ -1139,39 +1416,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runLogin() {
-        val gw = gatewayInput.text.toString().trim()
         val email = emailInput.text.toString().trim()
         val pass = passwordInput.text.toString()
-        val tenant = tenantInput.text.toString().trim()
         if (email.isEmpty() || pass.isEmpty()) {
             toast("请填写邮箱和密码")
             return
         }
-        if (tenant.isNotEmpty() && !tenant.all { it.isDigit() }) {
-            authResultView.text = "✗ 网络区 ID 须为纯数字；邀请码仅用于注册"
-            return
-        }
-        authResultView.text = "正在经网关登录..."
+        authResultView.text = "正在登录..."
         bgExec.execute {
             MynetAgentNative.ensureStarted(applicationContext)
-            if (gw.isNotEmpty()) {
-                MynetAgentNative.nativeSetGateway(gw)
-            }
-            val resp = runCatching { JSONObject(MynetAgentNative.nativeLogin(email, pass, tenant)) }
+            // Always pass empty tenantId — gateway resolves zone automatically (matches mynet_gui)
+            val resp = runCatching { JSONObject(MynetAgentNative.nativeLogin(email, pass, "")) }
                 .getOrElse { JSONObject().put("ok", false).put("error", it.message) }
             uiHandler.post {
                 if (resp.optBoolean("ok", false)) {
                     passwordInput.setText("")
-                    authResultView.text = "✓ 登录成功: ${resp.optString("email", email)}\n可切换到【设备】页选择或切换云端设备。"
+                    authResultView.text = "✓ 登录成功: ${resp.optString("email", email)}"
                     toast("登录成功")
+                    prefetchNodeNamesSilently()
                     refreshUi()
                 } else {
-                    val errRaw = resp.optString("error")
-                    val friendly = formatApiError(errRaw)
-                    val hint = if (friendly.contains("租户") || friendly.contains("网络区") ||
-                        errRaw.contains("tenant", true) || errRaw.contains("403")
-                    ) {
-                        "\n提示：若通用网关无法自动识别网络区，请填入数字网络区 ID 或改用专属域名（https://<slug>.mynet.club）。"
+                    val friendly = formatApiError(resp.optString("error"))
+                    val hint = if (friendly.contains("租户") || friendly.contains("网络区")) {
+                        "\n提示：请点击上方「修改」将网关切换为你的专属网络区域名（如 <slug>.mynet.club）。"
                     } else ""
                     authResultView.text = "✗ 登录失败: $friendly$hint"
                 }
@@ -1191,67 +1458,159 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runSyncBundle() {
-        nodesStatusView.text = "正在同步最新配置..."
+        toast("正在同步最新配置...")
         bgExec.execute {
             MynetAgentNative.ensureStarted(applicationContext)
             val resp = runCatching { JSONObject(MynetAgentNative.nativeSyncBundle(true)) }
                 .getOrElse { JSONObject().put("ok", false).put("error", it.message) }
+            val nid = resp.optString("node_id")
+            if (nid.isNotBlank()) readNodeNameFromBundle(nid)
             uiHandler.post {
                 if (resp.optBoolean("ok", false)) {
-                    val nid = resp.optString("node_id")
                     val rev = resp.optLong("bundle_revision")
-                    nodesStatusView.text = "✓ 配置已同步 (设备 $nid · 版本 $rev)" +
-                        if (GnbNative.nativeIsRunning()) "\n提示：如路由有变，请重连使其生效。" else ""
-                    toast("配置同步完成")
+                    toast("配置已同步 (rev $rev)")
                     refreshUi()
                 } else {
-                    nodesStatusView.text = "✗ 同步失败: ${formatApiError(resp.optString("error"))}"
+                    toast("同步失败: ${formatApiError(resp.optString("error"))}")
                 }
             }
         }
     }
 
-    private fun runFetchNodes() {
-        nodesStatusView.text = "正在拉取云端设备列表..."
+    private fun runClaimNode(nodeId: String, name: String) {
+        toast("正在切换到 $name ...")
         bgExec.execute {
-            MynetAgentNative.ensureStarted(applicationContext)
-            val resp = runCatching { JSONObject(MynetAgentNative.nativeListNodes()) }
+            val resp = runCatching { JSONObject(MynetAgentNative.nativeClaimNode(nodeId)) }
                 .getOrElse { JSONObject().put("ok", false).put("error", it.message) }
+            if (resp.optBoolean("ok", false)) {
+                saveNodeName(nodeId, name)
+                readNodeNameFromBundle(nodeId)
+            }
             uiHandler.post {
-                nodesListContainer.removeAllViews()
-                if (!resp.optBoolean("ok", false)) {
-                    nodesStatusView.text = "✗ 获取失败: ${formatApiError(resp.optString("error"))}"
-                    return@post
-                }
-                val arr = extractNodeArray(resp)
-                if (arr == null || arr.length() == 0) {
-                    nodesStatusView.text = "当前账号暂无设备（请先在【设置 → 账号网关】登录，或在控制台创建设备）"
-                    return@post
-                }
-                nodesStatusView.text = "共 ${arr.length()} 台云端设备，点击即可绑定到本机："
-                for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    val nid = item.optString("node_id").ifBlank { item.optString("id") }
-                    val name = item.optString("name").ifBlank { item.optString("node_name", nid) }
-                    val vip = normalizeIp(item.optString("virtual_ip").ifBlank { item.optString("vpn_ip", "") })
-                    val vpnType = normalizeVpnType(item.optString("vpn_type", "gnb"))
-                    val btn = Button(this).apply {
-                        text = "$name  ($nid)\n虚拟 IP: ${vip.ifBlank { "-" }}  ·  $vpnType"
-                        textSize = 12.5f
-                        isAllCaps = false
-                        gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                        setPadding(dp(12), dp(10), dp(12), dp(10))
-                        background = roundBg("#EFF6FF", 10)
-                        setTextColor(Color.parseColor("#1E3A8A"))
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = dp(8) }
-                        setOnClickListener { runClaimNode(nid, name) }
+                if (resp.optBoolean("ok", false)) {
+                    toast("已切换到 $name")
+                    if (GnbNative.nativeIsRunning()) {
+                        sendVpnAction(GnbVpnService.ACTION_RECONNECT)
                     }
-                    nodesListContainer.addView(btn)
+                    refreshUi()
+                } else {
+                    toast("切换失败: ${formatApiError(resp.optString("error"))}")
                 }
             }
+        }
+    }
+
+    // ── Node Name Cache & Cloud Node Parsing ────────────────────
+
+    private fun loadCachedNodeNames(prefs: android.content.SharedPreferences) {
+        for ((k, v) in prefs.all) {
+            if (k.startsWith(KEY_NODE_NAME_PREFIX) && v is String && v.isNotBlank()) {
+                nodeNameCache[k.removePrefix(KEY_NODE_NAME_PREFIX)] = v
+            }
+        }
+    }
+
+    private fun saveNodeName(nodeId: String, name: String) {
+        if (nodeId.isBlank() || name.isBlank() || name == nodeId) return
+        nodeNameCache[nodeId] = name
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString(KEY_NODE_NAME_PREFIX + nodeId, name)
+            .apply()
+    }
+
+    private fun displayNodeName(nodeId: String): String {
+        if (nodeId.isBlank()) return ""
+        return nodeNameCache[nodeId]?.takeIf { it.isNotBlank() } ?: nodeId
+    }
+
+    private fun readNodeNameFromBundle(nodeId: String) {
+        if (nodeId.isBlank()) return
+        runCatching {
+            val f = File(MynetAgentNative.getMynetHomeDir(applicationContext), "var/bundle.json")
+            if (!f.isFile) return
+            val obj = JSONObject(f.readText())
+            val nodeObj = obj.optJSONObject("node")
+            val name = obj.optString("node_name")
+                .ifBlank { nodeObj?.optString("node_name") ?: "" }
+                .ifBlank { nodeObj?.optString("name") ?: "" }
+                .ifBlank { obj.optString("name") }
+            if (name.isNotBlank()) saveNodeName(nodeId, name)
+        }
+    }
+
+    private fun prefetchNodeNamesSilently() {
+        nodeNamesLoadedOnce = true
+        bgExec.execute {
+            val resp = runCatching { JSONObject(MynetAgentNative.nativeListNodes()) }.getOrNull() ?: return@execute
+            if (!resp.optBoolean("ok", false)) return@execute
+            val nodes = parseCloudNodes(resp)
+            cacheCloudNodeNames(nodes)
+            uiHandler.post { refreshUi() }
+        }
+    }
+
+    private fun cacheCloudNodeNames(nodes: List<CloudNodeItem>) {
+        for (n in nodes) {
+            saveNodeName(n.nodeId, n.name)
+        }
+    }
+
+    private fun parseCloudNodes(resp: JSONObject): List<CloudNodeItem> {
+        val arr = extractNodeArray(resp) ?: return emptyList()
+        val result = mutableListOf<CloudNodeItem>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val nid = item.optString("node_id").ifBlank { item.optString("id") }
+            if (nid.isBlank()) continue
+            val name = item.optString("node_name")
+                .ifBlank { item.optString("name") }
+                .ifBlank { nid }
+            val vip = normalizeIp(
+                item.optString("node_ip")
+                    .ifBlank { item.optString("virtual_ip") }
+                    .ifBlank { item.optString("vpn_ip") }
+            )
+            val vpnType = normalizeVpnType(item.optString("vpn_type", "gnb"))
+            val rawStatus = item.opt("node_status") ?: item.opt("status")
+            val statusCode = parseNodeStatusCode(rawStatus)
+            val statusLabel = when (statusCode) {
+                -1 -> "未配置"
+                0 -> "已禁用"
+                1 -> "已配置(离线)"
+                2 -> "在线使用中"
+                99 -> "维护中"
+                else -> "已配置"
+            }
+            val isAvailable = statusCode == -1
+            val isInUse = statusCode == 1 || statusCode == 2 || statusCode == 99
+            result.add(
+                CloudNodeItem(
+                    nodeId = nid,
+                    name = name,
+                    virtualIp = vip,
+                    vpnType = vpnType,
+                    statusCode = statusCode,
+                    statusLabel = statusLabel,
+                    isAvailable = isAvailable,
+                    isInUse = isInUse
+                )
+            )
+        }
+        return result
+    }
+
+    private fun parseNodeStatusCode(raw: Any?): Int {
+        if (raw is Number) return raw.toInt()
+        val s = raw?.toString()?.trim()?.lowercase() ?: return -1
+        s.toIntOrNull()?.let { return it }
+        return when (s) {
+            "unconfigured", "pending", "new" -> -1
+            "disabled", "inactive" -> 0
+            "enabled", "offline" -> 1
+            "online", "active" -> 2
+            "maintenance" -> 99
+            else -> 1
         }
     }
 
@@ -1287,23 +1646,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return null
-    }
-
-    private fun runClaimNode(nodeId: String, name: String) {
-        nodesStatusView.text = "正在切换到设备 $name ($nodeId)..."
-        bgExec.execute {
-            val resp = runCatching { JSONObject(MynetAgentNative.nativeClaimNode(nodeId)) }
-                .getOrElse { JSONObject().put("ok", false).put("error", it.message) }
-            uiHandler.post {
-                if (resp.optBoolean("ok", false)) {
-                    nodesStatusView.text = "✓ 已切换到设备 $name ($nodeId)，配置已就绪！"
-                    toast("已切换到 $name")
-                    refreshUi()
-                } else {
-                    nodesStatusView.text = "✗ 切换失败: ${formatApiError(resp.optString("error"))}"
-                }
-            }
-        }
     }
 
     private fun saveAndroidVpnConf() {
@@ -1379,13 +1721,11 @@ class MainActivity : AppCompatActivity() {
         val effConf = GnbVpnService.resolveEffectiveConfDir(this)
         val hasConf = File(effConf, "node.conf").isFile
 
-        // Update branded header subtitle dynamically
         val modeCn = if (selectedMode == GnbRouteMode.RULE) "智能分流" else "全局模式"
         topSubtitleView.text = when {
             reconnecting -> "网络切换中 · 自动重连"
             running -> "加密隧道运行中 · $modeCn"
-            activeTab == 1 -> "设备拓扑与云端同步"
-            activeTab == 2 -> "设备绑定与网络策略"
+            activeTab == 1 -> "设备绑定与网络策略"
             else -> "私人加密组网"
         }
 
@@ -1432,6 +1772,14 @@ class MainActivity : AppCompatActivity() {
             lastSampleMs = 0L
         }
 
+        // Display Node Name prominently, with ID & account in subtle meta line
+        val friendlyName = when {
+            st.nodeId.isNotBlank() -> displayNodeName(st.nodeId)
+            hasConf -> "本地配置节点"
+            else -> "未绑定设备"
+        }
+        nodeNameTitleView.text = friendlyName
+
         if (running && ip.isNotBlank()) {
             virtualIpView.text = ip
             virtualIpView.visibility = View.VISIBLE
@@ -1442,9 +1790,9 @@ class MainActivity : AppCompatActivity() {
             topIpPill.visibility = View.GONE
         }
 
-        val nodeLabel = st.nodeId.ifBlank { if (hasConf) "本地配置" else "未绑定" }
+        val idPart = if (st.nodeId.isNotBlank() && friendlyName != st.nodeId) "ID ${st.nodeId} · " else ""
         val acctLabel = if (st.loggedIn) st.email else "免登录设备"
-        connectMetaView.text = "设备: $nodeLabel  ·  $acctLabel"
+        connectMetaView.text = "$idPart$acctLabel"
 
         val wsText = if (st.wsConnected) "控制面在线 (WS 已连)" else "控制面待连 (WS 待连)"
         val hbText = when {
@@ -1485,11 +1833,11 @@ class MainActivity : AppCompatActivity() {
             metricTotalView.visibility = View.GONE
         }
 
-        if (activeTab == 1) {
+        if (activeTab == 0) {
             renderPeersCards()
         }
 
-        if (activeTab == 2 && settingsSubTab == 3) {
+        if (activeTab == 1 && settingsSubTab == 3) {
             confSourceView.text = "配置目录: ${effConf.absolutePath}" +
                 if (hasConf) " (✓ node.conf)" else " (✗ 缺 node.conf，请去【设置 → 设备绑定 / 账号网关】认领)"
             val logFile = File(GnbVpnService.getRunDir(this), "logs/std.log")
@@ -1510,7 +1858,7 @@ class MainActivity : AppCompatActivity() {
                 text = "连接后可查看实时互联设备、直连/中继状态与延迟。"
                 textSize = 13f
                 setTextColor(Color.parseColor("#64748B"))
-                setPadding(0, dp(8), 0, dp(4))
+                setPadding(0, dp(6), 0, dp(4))
             })
             return
         }
@@ -1522,7 +1870,7 @@ class MainActivity : AppCompatActivity() {
                 text = "正在探测互联节点..."
                 textSize = 13f
                 setTextColor(Color.parseColor("#64748B"))
-                setPadding(0, dp(8), 0, dp(4))
+                setPadding(0, dp(6), 0, dp(4))
             })
             return
         }
@@ -1536,6 +1884,7 @@ class MainActivity : AppCompatActivity() {
         for (p in rows) {
             val ip = p.optString("ip").ifBlank { "-" }
             val nodeId = p.optString("id")
+            val peerName = displayNodeName(nodeId)
             val direct = p.optBoolean("direct")
             val latMs = p.optLong("latency_ms", 0)
             val rx = p.optLong("rx", 0)
@@ -1560,13 +1909,13 @@ class MainActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             leftCol.addView(TextView(this).apply {
-                text = ip
-                textSize = 15f
-                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                text = if (peerName != nodeId) "$peerName  ($ip)" else ip
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor("#0F172A"))
             })
             leftCol.addView(TextView(this).apply {
-                text = "节点 $nodeId · ↓${fmtBytes(rx)} ↑${fmtBytes(tx)}"
+                text = "↓${fmtBytes(rx)} ↑${fmtBytes(tx)} · ID $nodeId"
                 textSize = 11.5f
                 setTextColor(Color.parseColor("#64748B"))
                 setPadding(0, dp(2), 0, 0)
