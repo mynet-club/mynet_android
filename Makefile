@@ -18,7 +18,10 @@ agent-bridge:
 		-o ../gnb_android/app/src/main/jniLibs/armeabi-v7a/libmynet_agent.so .
 	rm -f gnb_android/app/src/main/jniLibs/*/libmynet_agent.h
 
-build:
+# ⚠️ 必须依赖 agent-bridge：APK 里打包的是 jniLibs 下的预编译 .so，
+# 不先重编桥接库就会把上一次的 libmynet_agent.so 打进包（实测：Kotlin 已是新代码，
+# 但 .so 停在旧版 → 运行时 UnsatisfiedLinkError，且 16KB 校验也校验的是旧库）。
+build: agent-bridge
 	ANDROID_HOME=$(ANDROID_HOME) ANDROID_SDK_ROOT=$(ANDROID_HOME) gradle -p gnb_android assembleDebug
 	ls -lh $(APK_OUT)
 
