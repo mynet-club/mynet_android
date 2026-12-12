@@ -1,0 +1,13 @@
+{
+  "project": "mynet_android",
+  "platform": "android",
+  "arch": "arm64",
+  "env": {
+    "ANDROID_HOME": "/opt/android-sdk",
+    "MYNET_ANDROID_KEYSTORE_PROPS": "/opt/mynet-club/secrets/android/keystore.properties"
+  },
+  "commands": {
+    "build": ["sh", "scripts/release_build.sh", "{version}"],
+    "package": ["sh", "scripts/release_package.sh", "{artifacts}", "{version}"]
+  }
+}

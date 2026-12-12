@@ -1,7 +1,33 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// ── 版本号：发版由 CI/脚本用 -PverName= / -PverCode= 注入，日常构建走默认值 ──
+// versionCode 单调递增、不可回退（Android 用新包覆盖旧包的唯一依据）。
+val verName: String = (findProperty("verName") as String?)
+    ?: System.getenv("MYNET_ANDROID_VERSION_NAME")
+    ?: "1.6.9"
+val verCode: Int = ((findProperty("verCode") as String?)
+    ?: System.getenv("MYNET_ANDROID_VERSION_CODE")
+    ?: "2").toInt()
+
+// ── 签名材料不入库：由发版机上的 keystore.properties 提供 ──
+//   MYNET_ANDROID_KEYSTORE_PROPS=/opt/mynet-club/secrets/android/keystore.properties
+// 缺省路径按发版机约定（/opt/mynet-club/{mynet_android,secrets}）。
+// 文件不存在时 release 构建「可以构建但未签名」，发布脚本会直接拒绝，避免误发调试包。
+val keystorePropsFile: File = System.getenv("MYNET_ANDROID_KEYSTORE_PROPS")
+    ?.let { File(it) }
+    ?: File(rootProject.projectDir.parentFile.parentFile, "secrets/android/keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.isFile) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+val hasReleaseKey: Boolean = keystoreProps.getProperty("storeFile")?.isNotBlank() == true
+val keystoreStoreFile: File? = keystoreProps.getProperty("storeFile")?.let { File(it) }
 
 android {
     namespace = "club.mynet.gnb"
@@ -11,8 +37,8 @@ android {
         applicationId = "club.mynet.gnb"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.6.9-sprint1"
+        versionCode = verCode
+        versionName = verName
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -26,6 +52,20 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = keystoreStoreFile
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -33,6 +73,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasReleaseKey) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

@@ -4,6 +4,8 @@ READELF := $(NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
 ZIPALIGN := $(shell ls -d $(ANDROID_HOME)/build-tools/*/zipalign 2>/dev/null | tail -n 1)
 APK_OUT := gnb_android/app/build/outputs/apk/debug/app-debug.apk
 DIST_APK := dist/gnb-android-1.6.9-debug.apk
+# verify-16k 默认校验调试包；发版时用 APK_TO_CHECK=<release apk> make verify-16k
+APK_TO_CHECK ?= $(DIST_APK)
 GO_EXTLD := -extldflags "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
 
 .PHONY: agent-bridge build verify-16k dist clean
@@ -34,7 +36,7 @@ verify-16k:
 	  if [ -n "$$bad" ]; then echo "ERROR: $$so has non-16KB LOAD segment:\n$$bad" >&2; exit 1; fi; \
 	done
 	@echo "==> Verifying APK 16KB zipalign..."
-	@$(ZIPALIGN) -c -P 16 4 $(DIST_APK)
+	@$(ZIPALIGN) -c -P 16 4 $(APK_TO_CHECK)
 	@echo "✓ 16KB alignment check passed."
 
 dist: build

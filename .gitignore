@@ -11,3 +11,6 @@ gnb_android/app/.cxx/
 *.aab
 *.o
 *.so
+dist/
+secrets/
+keystore.properties
