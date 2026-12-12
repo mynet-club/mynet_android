@@ -93,14 +93,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var connectBadgeView: TextView
     private lateinit var nodeNameTitleView: TextView
     private lateinit var virtualIpView: TextView
-    private lateinit var connectMetaView: TextView
+    private lateinit var metaIdView: TextView
+    private lateinit var metaAccountView: TextView
+    private lateinit var metaControlView: TextView
+    private lateinit var metaHeartbeatView: TextView
+    private lateinit var metaEgressView: TextView
+    private lateinit var metaHintView: TextView
     private lateinit var connectToggleBtn: Button
     private lateinit var metricsRow: LinearLayout
     private lateinit var metricUptimeVal: TextView
     private lateinit var metricPeersVal: TextView
     private lateinit var metricSpeedVal: TextView
     private lateinit var metricTotalView: TextView
-    private lateinit var heartbeatView: TextView
     private lateinit var modeRuleBtn: Button
     private lateinit var modeGlobalBtn: Button
     private lateinit var modeHintView: TextView
@@ -518,22 +522,39 @@ class MainActivity : AppCompatActivity() {
         }
         heroCard.addView(virtualIpView)
 
-        connectMetaView = TextView(this).apply {
-            text = ""
-            textSize = 12f
-            setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, dp(4), 0, 0)
+        // 固定的「标签 + 值」网格：名称由上方大标题承担，其余逐行对齐，不再挤成两行自由文本
+        val metaRowsHost = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        heroCard.addView(metaRowsHost)
+        fun metaRow(label: String): TextView {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(4), 0, 0)
+            }
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 12f
+                setTextColor(Color.parseColor("#64748B"))
+                layoutParams = LinearLayout.LayoutParams(dp(66), LinearLayout.LayoutParams.WRAP_CONTENT)
+            })
+            val value = TextView(this).apply {
+                text = "—"
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#0F172A"))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            row.addView(value)
+            metaRowsHost.addView(row)
+            return value
         }
-        heartbeatView = TextView(this).apply {
-            text = "控制面初始化中..."
-            textSize = 12f
-            setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, dp(3), 0, 0)
-            maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        }
-        heroCard.addView(connectMetaView)
-        heroCard.addView(heartbeatView)
+        metaIdView = metaRow("节点 ID")
+        metaAccountView = metaRow("账号")
+        metaControlView = metaRow("控制面")
+        metaHeartbeatView = metaRow("心跳")
+        metaEgressView = metaRow("出口 IP")
+        metaHintView = metaRow("提示")
 
         metricsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -543,7 +564,6 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(12) }
-            visibility = View.GONE
         }
         metricUptimeVal = addMetricCell(metricsRow, "已连接", "00:00:00")
         metricPeersVal = addMetricCell(metricsRow, "在线设备", "0 / 0")
@@ -1879,22 +1899,21 @@ class MainActivity : AppCompatActivity() {
             topIpPill.visibility = View.GONE
         }
 
-        val idPart = if (st.nodeId.isNotBlank() && friendlyName != st.nodeId) "ID ${st.nodeId} · " else ""
-        val acctLabel = if (st.loggedIn) st.email else "免登录设备"
-        connectMetaView.text = "$idPart$acctLabel"
-
-        val wsText = if (st.wsConnected) "控制面在线 (WS 已连)" else "控制面待连 (WS 待连)"
-        val hbText = when {
+        metaIdView.text = st.nodeId.ifBlank { "—" }
+        metaAccountView.text = if (st.loggedIn) st.email.ifBlank { "—" } else "免登录设备"
+        metaControlView.text = if (st.wsConnected) "WS 已连" else "WS 未连"
+        metaHeartbeatView.text = when {
             st.heartbeatOk && st.lastHeartbeatAt > 0 -> {
                 val ago = ((System.currentTimeMillis() / 1000L) - st.lastHeartbeatAt).coerceAtLeast(0)
-                "心跳正常 (${ago}s前)"
+                "正常 · ${ago}s 前"
             }
-            st.nodeId.isNotBlank() -> "心跳待上报"
-            else -> "未绑定设备"
+            st.nodeId.isNotBlank() -> "待上报"
+            st.lastError.isNotBlank() -> "失败"
+            else -> "—"
         }
-        val obs = if (st.observedIp.isNotBlank()) " · 出口 ${st.observedIp}" else ""
-        heartbeatView.text = "$wsText · $hbText$obs" +
-            if (st.lastError.isNotBlank()) "\n提示: ${formatApiError(st.lastError)}" else ""
+        metaEgressView.text = st.observedIp.ifBlank { "—" }
+        metaHintView.text = if (st.lastError.isNotBlank()) formatApiError(st.lastError) else "—"
+        metaHintView.setTextColor(Color.parseColor(if (st.lastError.isNotBlank()) "#B45309" else "#94A3B8"))
 
         metricsRow.visibility = View.VISIBLE
         metricTotalView.visibility = View.VISIBLE
