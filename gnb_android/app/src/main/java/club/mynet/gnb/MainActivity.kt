@@ -105,6 +105,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeGlobalBtn: Button
     private lateinit var modeHintView: TextView
     private lateinit var peersCountHeader: TextView
+    // 本机 overlay IP（从 status.txt 解析），供互联设备列表里的「本机」行显示
+    private var selfOverlayIp: String = ""
     private lateinit var peersContainer: LinearLayout
 
     // Tab 1 (Settings) horizontal sub-tabs & panels
@@ -1826,6 +1828,7 @@ class MainActivity : AppCompatActivity() {
 
         val ip = Regex("ip=([0-9.]+)").find(rawStatus)?.groupValues?.getOrNull(1)
             ?: GnbVpnService.currentVirtualIp
+        selfOverlayIp = ip
         val peersMatch = Regex("peers=(\\d+)/(\\d+)").find(rawStatus)
         val peersOnline = peersMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
         val peersTotal = peersMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
@@ -1973,6 +1976,16 @@ class MainActivity : AppCompatActivity() {
         peersCountHeader.text = "互联设备（在线 ${online.size} · 离线 ${offline.size}）"
 
         val selfId = MynetAgentNative.getState().nodeId
+        if (selfId.isNotBlank()) {
+            val selfObj = JSONObject()
+                .put("id", selfId)
+                .put("ip", selfOverlayIp)
+                .put("direct", true)
+                .put("latency_ms", 0)
+                .put("rx", 0)
+                .put("tx", 0)
+            peersContainer.addView(peerRowCard(selfObj, true, selfId) { showPeerDetail(selfObj, true) })
+        }
         if (online.isNotEmpty()) {
             peersContainer.addView(peerGroupLabel("在线 ${online.size}", "#15803D"))
             online.forEach { peersContainer.addView(peerRowCard(it, true, selfId)) }
@@ -1991,7 +2004,12 @@ class MainActivity : AppCompatActivity() {
         setPadding(dp(2), dp(10), 0, dp(6))
     }
 
-    private fun peerRowCard(p: JSONObject, online: Boolean, selfId: String): LinearLayout {
+    private fun peerRowCard(
+        p: JSONObject,
+        online: Boolean,
+        selfId: String,
+        onClick: (() -> Unit)? = null,
+    ): LinearLayout {
         val ip = p.optString("ip").ifBlank { "-" }
         val nodeId = p.optString("id")
         val peerName = displayNodeName(nodeId)
@@ -2011,7 +2029,9 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
             alpha = if (online) 1f else 0.62f
-            setOnClickListener { showPeerDetail(p, isSelf) }
+            setOnClickListener {
+                if (onClick != null) onClick() else showPeerDetail(p, isSelf)
+            }
         }
 
         val leftCol = LinearLayout(this).apply {
