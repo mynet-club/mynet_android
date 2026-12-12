@@ -40,6 +40,8 @@ object MynetAgentNative {
     @JvmStatic external fun nativeListNodes(): String
     @JvmStatic external fun nativeClaimNode(nodeId: String): String
     @JvmStatic external fun nativeClaimToken(rawInput: String): String
+    @JvmStatic external fun nativeClaimTokenForce(rawInput: String): String
+    @JvmStatic external fun nativeClaimProbe(rawInput: String): String
     @JvmStatic external fun nativeSyncBundle(force: Boolean): String
     @JvmStatic external fun nativeUpdateVpnStats(
         running: Boolean,

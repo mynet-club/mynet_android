@@ -1391,20 +1391,78 @@ class MainActivity : AppCompatActivity() {
             toast("请先扫码或粘贴配对码")
             return
         }
-        tokenResultView.text = "正在本机生成 Ed25519 密钥并向网关绑定..."
+        // 先问本机：这个载荷要绑的节点是不是已经有密钥了。有就先问用户，绝不直接覆盖。
+        tokenResultView.text = "正在检查本机是否已有该设备..."
         bgExec.execute {
             MynetAgentNative.ensureStarted(applicationContext)
-            val resp = runCatching { JSONObject(MynetAgentNative.nativeClaimToken(raw)) }
-                .getOrElse { JSONObject().put("ok", false).put("error", it.message) }
+            val probe = runCatching { JSONObject(MynetAgentNative.nativeClaimProbe(raw)) }.getOrNull()
+            val hasLocalKey = probe?.optBoolean("has_local_key", false) == true
+            uiHandler.post {
+                if (hasLocalKey) {
+                    confirmRebuildKeys(
+                        nodeId = probe?.optString("node_id").orEmpty(),
+                        keyPath = probe?.optString("key_path").orEmpty(),
+                    ) { startClaimToken(raw, rebuildKeys = true) }
+                } else {
+                    startClaimToken(raw, rebuildKeys = false)
+                }
+            }
+        }
+    }
+
+    private fun confirmRebuildKeys(nodeId: String, keyPath: String, onConfirm: () -> Unit) {
+        val who = if (nodeId.isBlank()) "该设备" else "设备 ${displayNodeName(nodeId)}"
+        AlertDialog.Builder(this)
+            .setTitle("$who 已在本机绑定过")
+            .setMessage(
+                buildString {
+                    append("本机已有该设备的私钥")
+                    if (keyPath.isNotBlank()) append("：\n").append(keyPath)
+                    append("\n\n重建密钥会替换旧私钥，旧设备与已同步旧公钥的对端将失联。\n")
+                    append("如果只是想重新连接，请取消本对话框，直接去【连接】页点连接。")
+                }
+            )
+            .setNegativeButton("取消（保留原密钥）") { _, _ ->
+                tokenResultView.text = "已取消：原密钥保持不变"
+            }
+            .setPositiveButton("重建密钥") { _, _ -> onConfirm() }
+            .show()
+    }
+
+    private fun startClaimToken(raw: String, rebuildKeys: Boolean) {
+        tokenResultView.text =
+            if (rebuildKeys) "正在按确认重建密钥并绑定..." else "正在本机生成 Ed25519 密钥并向网关绑定..."
+        bgExec.execute {
+            MynetAgentNative.ensureStarted(applicationContext)
+            val resp = runCatching {
+                JSONObject(
+                    if (rebuildKeys) {
+                        MynetAgentNative.nativeClaimTokenForce(raw)
+                    } else {
+                        MynetAgentNative.nativeClaimToken(raw)
+                    }
+                )
+            }.getOrElse { JSONObject().put("ok", false).put("error", it.message) }
             val nid = resp.optString("node_id")
             if (nid.isNotBlank()) readNodeNameFromBundle(nid)
             uiHandler.post {
-                if (resp.optBoolean("ok", false)) {
-                    tokenResultView.text = "✓ 绑定成功（设备 ${displayNodeName(nid)}），正在跳转连接页..."
-                    toast("设备绑定完成")
-                    switchTab(0)
-                } else {
-                    tokenResultView.text = "✗ 绑定失败: ${formatApiError(resp.optString("error"))}"
+                when {
+                    // 后端/CLI 也拦住了未确认的重建：给用户同一个确认框，确认后带 force 重试
+                    resp.optBoolean("needs_confirm", false) && !rebuildKeys -> {
+                        tokenResultView.text = "该设备已在本机绑定过，等待你确认是否重建密钥"
+                        confirmRebuildKeys(
+                            nodeId = resp.optString("node_id").orEmpty(),
+                            keyPath = "",
+                        ) { startClaimToken(raw, rebuildKeys = true) }
+                    }
+                    resp.optBoolean("ok", false) -> {
+                        tokenResultView.text = "✓ 绑定成功（设备 ${displayNodeName(nid)}），正在跳转连接页..."
+                        toast(if (rebuildKeys) "已重建密钥并绑定" else "设备绑定完成")
+                        switchTab(0)
+                    }
+                    else -> {
+                        tokenResultView.text = "✗ 绑定失败: ${formatApiError(resp.optString("error"))}"
+                    }
                 }
             }
         }

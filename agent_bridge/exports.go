@@ -15,6 +15,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/mynet-club/mynet_agent/mynet"
 	"github.com/mynet-club/mynet_agent/mynetd"
 	"github.com/mynet-club/mynet_agent/shared/creds"
 )
@@ -181,10 +182,46 @@ func MynetAgentClaimNode(nodeIDC *C.char) *C.char {
 	})
 }
 
+// MynetAgentClaimProbe 在**不消费 token**的前提下回答：这个载荷要绑定哪个节点、本机是否已有它的密钥。
+// UI 拿到 has_local_key=true 时先弹确认框，再决定调 ClaimToken 还是 ClaimTokenForce。
+//
+//export MynetAgentClaimProbe
+func MynetAgentClaimProbe(rawInputC *C.char) *C.char {
+	raw := C.GoString(rawInputC)
+	gw, token, nodeID := parseClaimInput(raw)
+	if len(token) != 64 {
+		return errResp("未识别到有效的 64 位配对码 / 二维码 Token")
+	}
+	keyPath := ""
+	if nodeID != "" {
+		keyPath = mynet.LocalNodeKeyPath(nodeID)
+	}
+	return toCJSON(map[string]any{
+		"ok":            true,
+		"gateway":       gw,
+		"node_id":       nodeID,
+		"has_local_key": keyPath != "",
+		"key_path":      keyPath,
+		"can_precheck":  nodeID != "",
+	})
+}
+
+// MynetAgentClaimToken 零登录认领：本机已有该设备时**不会覆盖**，而是返回 needs_confirm。
+//
 //export MynetAgentClaimToken
 func MynetAgentClaimToken(rawInputC *C.char) *C.char {
-	raw := C.GoString(rawInputC)
-	gw, token := parseClaimInput(raw)
+	return doClaimToken(C.GoString(rawInputC), false)
+}
+
+// MynetAgentClaimTokenForce 用户在确认框里选择「重建密钥」后调用。
+//
+//export MynetAgentClaimTokenForce
+func MynetAgentClaimTokenForce(rawInputC *C.char) *C.char {
+	return doClaimToken(C.GoString(rawInputC), true)
+}
+
+func doClaimToken(raw string, rebuildKeys bool) *C.char {
+	gw, token, nodeID := parseClaimInput(raw)
 	if len(token) != 64 {
 		return errResp("未识别到有效的 64 位配对码 / 二维码 Token")
 	}
@@ -196,7 +233,26 @@ func MynetAgentClaimToken(rawInputC *C.char) *C.char {
 			_ = writeGatewaysJSON(home, []string{gw})
 		}
 	}
-	stdout, stderr, rc := globalAgent.runMynet([]string{"node", "claim", "--token", token, "--vpn-type", "gnb"})
+	argv := []string{"node", "claim", "--token", token, "--vpn-type", "gnb"}
+	if nodeID != "" {
+		argv = append(argv, "--node", nodeID)
+	}
+	if rebuildKeys {
+		argv = append(argv, "--rebuild-keys")
+	}
+	stdout, stderr, rc := globalAgent.runMynet(argv)
+	if rc == 3 {
+		msg := strings.TrimSpace(stderr)
+		if msg == "" {
+			msg = "该设备已在本机绑定过，重建会替换旧私钥并使旧设备/对端失联"
+		}
+		return toCJSON(map[string]any{
+			"ok":            false,
+			"needs_confirm": true,
+			"node_id":       nodeID,
+			"error":         msg,
+		})
+	}
 	if rc != 0 {
 		msg := strings.TrimSpace(stderr)
 		if msg == "" {

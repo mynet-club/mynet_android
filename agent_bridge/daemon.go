@@ -490,11 +490,11 @@ func (a *mobileAgent) getVpnStats() vpnStatsSnapshot {
 	return a.stats
 }
 
-// parseClaimInput extracts optional gateway URL and 64-hex claim token from:
+// parseClaimInput extracts optional gateway URL, 64-hex claim token and node id from:
 // - raw 64-char hex token
 // - CLI snippet: `mynet node claim --token <64hex>`
 // - QR URL: `https://<gw>/...?token=<64hex>` or `mynet://claim?gateway=<gw>&token=<64hex>`
-func parseClaimInput(raw string) (gateway string, token string) {
+func parseClaimInput(raw string) (gateway string, token string, nodeID string) {
 	s := strings.TrimSpace(raw)
 	if u, err := url.Parse(s); err == nil && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "mynet") {
 		q := u.Query()
@@ -511,11 +511,29 @@ func parseClaimInput(raw string) (gateway string, token string) {
 				break
 			}
 		}
+		// node=<id>：签发端把目标节点写进载荷，App 才能在消费 token 之前
+		// 判断「本机是否已有该设备」并先问用户要不要重建密钥。
+		if v := strings.TrimSpace(q.Get("node")); v != "" && isDigits(v) {
+			nodeID = v
+		}
 	}
 	if token == "" {
 		if m := hex64Re.FindString(s); m != "" {
 			token = strings.ToLower(m)
 		}
 	}
-	return gateway, token
+	return gateway, token, nodeID
+}
+
+// isDigits 判断节点 ID 是否为纯数字（后端路由只接受数字 ID）。
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
