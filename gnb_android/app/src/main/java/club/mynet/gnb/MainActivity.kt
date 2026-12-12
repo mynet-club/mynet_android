@@ -121,7 +121,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var authResultView: TextView
     private lateinit var appModeBtns: List<Button>
     private lateinit var appPickBtn: Button
-    private lateinit var ipv6Check: CheckBox
     private lateinit var dnsInput: EditText
     private lateinit var confSourceView: TextView
     private lateinit var logView: TextView
@@ -646,7 +645,7 @@ class MainActivity : AppCompatActivity() {
         peersCountHeader = sectionTitle("在线互联设备")
         peersCard.addView(peersCountHeader)
         peersCard.addView(TextView(this).apply {
-            text = "点击任意设备卡片可复制其虚拟 IP"
+            text = "点击任意设备查看详情（本机含隧道与心跳，互联设备仅基础信息）"
             textSize = 11.5f
             setTextColor(Color.parseColor("#64748B"))
             setPadding(0, dp(2), 0, dp(8))
@@ -1256,11 +1255,6 @@ class MainActivity : AppCompatActivity() {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12)
         }
         advCard.addView(sectionTitle("高级网络"))
-        ipv6Check = CheckBox(this).apply {
-            text = "启用 IPv6 隧道路由（64:ff9b::/96，5G 下建议关闭）"
-            textSize = 12.5f
-            setPadding(0, dp(8), 0, dp(4))
-        }
         dnsInput = EditText(this).apply {
             hint = "自定义 DNS（逗号分隔，留空使用系统 DNS）"
             textSize = 13f
@@ -1278,7 +1272,6 @@ class MainActivity : AppCompatActivity() {
             ).apply { topMargin = dp(10) }
             setOnClickListener { saveAndroidVpnConf() }
         }
-        advCard.addView(ipv6Check)
         advCard.addView(dnsInput)
         advCard.addView(savePolicyBtn)
         col.addView(advCard)
@@ -1737,9 +1730,16 @@ class MainActivity : AppCompatActivity() {
     private fun saveAndroidVpnConf() {
         val dir = GnbVpnService.resolveEffectiveConfDir(this)
         dir.mkdirs()
+        // IPv6 隧道开关已下线：保留配置文件里已有的值（缺省 off），不再在 UI 暴露。
+        val keepIpv6 = File(dir, "android_vpn.conf").takeIf { it.isFile }?.let { f ->
+            runCatching {
+                f.readLines().firstOrNull { it.trimStart().startsWith("ipv6_route") }
+                    ?.substringAfter('=', "")?.trim()?.lowercase()
+            }.getOrNull()
+        }.takeUnless { it.isNullOrBlank() } ?: "off"
         val lines = mutableListOf(
             "mode=${selectedMode.wireValue}",
-            "ipv6_route=${if (ipv6Check.isChecked) "on" else "off"}"
+            "ipv6_route=$keepIpv6"
         )
         val dns = dnsInput.text.toString().trim()
         if (dns.isNotEmpty()) lines.add("dns=$dns")
@@ -1807,13 +1807,8 @@ class MainActivity : AppCompatActivity() {
         val effConf = GnbVpnService.resolveEffectiveConfDir(this)
         val hasConf = File(effConf, "node.conf").isFile
 
-        val modeCn = if (selectedMode == GnbRouteMode.RULE) "智能分流" else "全局模式"
-        topSubtitleView.text = when {
-            reconnecting -> "网络切换中 · 自动重连"
-            running -> "加密隧道运行中 · $modeCn"
-            activeTab == 1 -> "设备绑定与网络策略"
-            else -> "私人加密组网"
-        }
+        // 顶部标题区保持干净：连接/重连/状态一切只在主卡片与心跳条体现，不改这里的文案。
+        topSubtitleView.text = "私人加密组网"
 
         onboardingCard.visibility = if (!hasConf && !running) View.VISIBLE else View.GONE
         if (onboardingCard.visibility == View.VISIBLE) {
@@ -1924,8 +1919,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (activeTab == 1 && settingsSubTab == 3) {
+            val wsText = if (st.wsConnected) "wss 已连接" else "wss 未连接"
+            val hbText = when {
+                st.heartbeatOk -> "正常"
+                st.lastError.isNotBlank() -> "失败"
+                else -> "未上报"
+            }
             confSourceView.text = "配置目录: ${effConf.absolutePath}" +
-                if (hasConf) " (✓ node.conf)" else " (✗ 缺 node.conf，请去【设置 → 设备绑定 / 账号网关】认领)"
+                if (hasConf) " (✓ node.conf)" else " (✗ 缺 node.conf，请去【设置 → 设备绑定 / 账号网关】认领)" +
+                "\n网关: $wsText · 心跳: $hbText" +
+                if (st.lastError.isNotBlank()) "\n最近错误: ${st.lastError}" else ""
             val logFile = File(GnbVpnService.getRunDir(this), "logs/std.log")
             logView.text = if (logFile.isFile) {
                 runCatching { logFile.readLines().takeLast(80).joinToString("\n") }
@@ -1939,7 +1942,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderPeersCards() {
         peersContainer.removeAllViews()
         if (!GnbNative.nativeIsRunning()) {
-            peersCountHeader.text = "在线互联设备"
+            peersCountHeader.text = "互联设备"
             peersContainer.addView(TextView(this).apply {
                 text = "连接后可查看实时互联设备、直连/中继状态与延迟。"
                 textSize = 13f
@@ -1951,7 +1954,7 @@ class MainActivity : AppCompatActivity() {
         val raw = runCatching { GnbNative.nativeGetPeersJson() }.getOrDefault("[]")
         val arr = runCatching { JSONArray(raw) }.getOrNull()
         if (arr == null || arr.length() == 0) {
-            peersCountHeader.text = "在线互联设备 (0)"
+            peersCountHeader.text = "互联设备"
             peersContainer.addView(TextView(this).apply {
                 text = "正在探测互联节点..."
                 textSize = 13f
@@ -1961,76 +1964,200 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-            .sortedWith(compareByDescending<JSONObject> { it.optBoolean("direct") }
-                .thenBy { it.optLong("latency_ms", Long.MAX_VALUE) })
+        fun isOnline(p: JSONObject) = p.optBoolean("direct") || p.optLong("latency_ms", 0) > 0
+        val online = rows.filter { isOnline(it) }.sortedWith(
+            compareByDescending<JSONObject> { it.optBoolean("direct") }
+                .thenBy { it.optLong("latency_ms", Long.MAX_VALUE) }
+        )
+        val offline = rows.filterNot { isOnline(it) }
+        peersCountHeader.text = "互联设备（在线 ${online.size} · 离线 ${offline.size}）"
 
-        val onlineCount = rows.count { it.optBoolean("direct") || it.optLong("latency_ms", 0) > 0 }
-        peersCountHeader.text = "在线互联设备 ($onlineCount / ${rows.size})"
+        val selfId = MynetAgentNative.getState().nodeId
+        if (online.isNotEmpty()) {
+            peersContainer.addView(peerGroupLabel("在线 ${online.size}", "#15803D"))
+            online.forEach { peersContainer.addView(peerRowCard(it, true, selfId)) }
+        }
+        if (offline.isNotEmpty()) {
+            peersContainer.addView(peerGroupLabel("离线 ${offline.size}", "#94A3B8"))
+            offline.forEach { peersContainer.addView(peerRowCard(it, false, selfId)) }
+        }
+    }
 
-        for (p in rows) {
-            val ip = p.optString("ip").ifBlank { "-" }
-            val nodeId = p.optString("id")
-            val peerName = displayNodeName(nodeId)
-            val direct = p.optBoolean("direct")
-            val latMs = p.optLong("latency_ms", 0)
-            val rx = p.optLong("rx", 0)
-            val tx = p.optLong("tx", 0)
+    private fun peerGroupLabel(text: String, colorHex: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(Color.parseColor(colorHex))
+        setPadding(dp(2), dp(10), 0, dp(6))
+    }
 
-            val rowCard = LinearLayout(this).apply {
+    private fun peerRowCard(p: JSONObject, online: Boolean, selfId: String): LinearLayout {
+        val ip = p.optString("ip").ifBlank { "-" }
+        val nodeId = p.optString("id")
+        val peerName = displayNodeName(nodeId)
+        val direct = p.optBoolean("direct")
+        val latMs = p.optLong("latency_ms", 0)
+        val rx = p.optLong("rx", 0)
+        val tx = p.optLong("tx", 0)
+        val isSelf = nodeId.isNotBlank() && nodeId == selfId
+
+        val rowCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundBg("#F8FAFC", 10)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+            alpha = if (online) 1f else 0.62f
+            setOnClickListener { showPeerDetail(p, isSelf) }
+        }
+
+        val leftCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        leftCol.addView(TextView(this).apply {
+            text = when {
+                isSelf && peerName != nodeId -> "$peerName（本机）  $ip"
+                peerName != nodeId -> "$peerName  ($ip)"
+                else -> ip
+            }
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0F172A"))
+        })
+        leftCol.addView(TextView(this).apply {
+            text = "↓${fmtBytes(rx)} ↑${fmtBytes(tx)} · ID $nodeId"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#64748B"))
+            setPadding(0, dp(2), 0, 0)
+        })
+
+        val rightCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+        }
+        val badgeText = when {
+            isSelf -> "本机"
+            !online -> "离线"
+            direct -> "直连"
+            else -> "中继"
+        }
+        val badgeFg = when {
+            !online -> "#64748B"
+            isSelf -> "#1D4ED8"
+            direct -> "#15803D"
+            else -> "#B45309"
+        }
+        val badgeBg = when {
+            !online -> "#E2E8F0"
+            isSelf -> "#DBEAFE"
+            direct -> "#DCFCE7"
+            else -> "#FEF3C7"
+        }
+        rightCol.addView(TextView(this).apply {
+            text = badgeText
+            textSize = 11f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(badgeFg))
+            background = roundBg(badgeBg, 8)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        })
+        rightCol.addView(TextView(this).apply {
+            text = if (latMs > 0) "${latMs} ms" else "-"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#475569"))
+            setPadding(0, dp(3), 0, 0)
+        })
+
+        rowCard.addView(leftCol)
+        rowCard.addView(rightCol)
+        return rowCard
+    }
+
+    private fun showPeerDetail(p: JSONObject, isSelf: Boolean) {
+        val ip = p.optString("ip").ifBlank { "-" }
+        val nodeId = p.optString("id")
+        val peerName = displayNodeName(nodeId)
+        val direct = p.optBoolean("direct")
+        val latMs = p.optLong("latency_ms", 0)
+        val rx = p.optLong("rx", 0)
+        val tx = p.optLong("tx", 0)
+        val online = direct || latMs > 0
+        val st = MynetAgentNative.getState()
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(6), dp(20), 0)
+        }
+        fun detailRow(label: String, value: String) {
+            val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = roundBg("#F8FAFC", 10)
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
-                setOnClickListener {
-                    if (ip != "-") copyToClipboard("设备 IP", ip)
-                }
+                setPadding(0, dp(7), 0, dp(7))
             }
-
-            val leftCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            leftCol.addView(TextView(this).apply {
-                text = if (peerName != nodeId) "$peerName  ($ip)" else ip
-                textSize = 14f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor("#0F172A"))
-            })
-            leftCol.addView(TextView(this).apply {
-                text = "↓${fmtBytes(rx)} ↑${fmtBytes(tx)} · ID $nodeId"
-                textSize = 11.5f
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 13f
                 setTextColor(Color.parseColor("#64748B"))
-                setPadding(0, dp(2), 0, 0)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
-
-            val rightCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
+            row.addView(TextView(this).apply {
+                text = value
+                textSize = 13f
+                setTextColor(Color.parseColor("#0F172A"))
                 gravity = Gravity.END
-            }
-            val badge = TextView(this).apply {
-                text = if (direct) "直连" else "中继"
-                textSize = 11f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (direct) "#15803D" else "#B45309"))
-                background = roundBg(if (direct) "#DCFCE7" else "#FEF3C7", 8)
-                setPadding(dp(8), dp(2), dp(8), dp(2))
-            }
-            val latView = TextView(this).apply {
-                text = if (latMs > 0) "${latMs} ms" else "-"
-                textSize = 11.5f
-                setTextColor(Color.parseColor("#475569"))
-                setPadding(0, dp(3), 0, 0)
-            }
-            rightCol.addView(badge)
-            rightCol.addView(latView)
+            })
+            col.addView(row)
+        }
 
-            rowCard.addView(leftCol)
-            rowCard.addView(rightCol)
-            peersContainer.addView(rowCard)
+        detailRow("设备", if (peerName != nodeId) peerName else "未命名设备")
+        detailRow("节点 ID", nodeId.ifBlank { "-" })
+        detailRow("虚拟 IP", ip)
+        detailRow("状态", when {
+            !online -> "离线"
+            isSelf -> "本机 · 在线"
+            else -> "在线"
+        })
+        detailRow("链路", when {
+            !online -> "不可达"
+            direct -> "直连"
+            else -> "中继"
+        })
+        if (latMs > 0) detailRow("延迟", "${latMs} ms")
+        detailRow("收 / 发", "↓${fmtBytes(rx)}  ↑${fmtBytes(tx)}")
+
+        // 自己的设备给详细信息；朋友的只给基础信息
+        if (isSelf) {
+            val running = GnbNative.nativeIsRunning()
+            detailRow("隧道", if (running) "运行中 · tun0" else "未运行")
+            detailRow("路由模式", if (selectedMode == GnbRouteMode.RULE) "智能分流（规则）" else "全局模式")
+            detailRow("网关", st.gateway.ifBlank { "-" })
+            detailRow("心跳上报", when {
+                st.heartbeatOk -> "正常" + if (st.lastHeartbeatAt > 0) " · ${fmtAgo(st.lastHeartbeatAt)}" else ""
+                st.lastError.isNotBlank() -> "失败"
+                else -> "尚未上报"
+            })
+            if (st.observedIp.isNotBlank()) detailRow("公网出口", st.observedIp)
+            if (st.bundleRevision > 0) detailRow("配置版本", "rev ${st.bundleRevision}")
+            if (st.email.isNotBlank()) detailRow("账号", st.email)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle(if (isSelf) "本机设备详情" else "互联设备详情")
+            .setView(col)
+            .setPositiveButton("关闭", null)
+            .show()
+    }
+
+    private fun fmtAgo(ts: Long): String {
+        val sec = (System.currentTimeMillis() / 1000 - ts).coerceAtLeast(0)
+        return when {
+            sec < 60 -> "${sec} 秒前"
+            sec < 3600 -> "${sec / 60} 分钟前"
+            else -> "${sec / 3600} 小时前"
         }
     }
 
@@ -2066,7 +2193,6 @@ class MainActivity : AppCompatActivity() {
             if (parts.size < 2) return@forEachLine
             val value = parts[1].trim()
             when (parts[0].trim().lowercase()) {
-                "ipv6_route" -> ipv6Check.isChecked = value.lowercase() in setOf("on", "true", "1", "yes")
                 "dns" -> dnsInput.setText(value)
                 "allowed_apps" -> {
                     val pkgs = value.split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -2126,16 +2252,132 @@ class MainActivity : AppCompatActivity() {
     private fun showAppPicker() {
         if (appProxyMode == AppProxyMode.ALL) return
         loadInstalledApps { apps ->
-            val labels = apps.map { "${it.second}  (${it.first})" }.toTypedArray()
-            val checked = BooleanArray(apps.size) { selectedAppPkgs.contains(apps[it].first) }
-            val picked = checked.copyOf()
+            val picked = BooleanArray(apps.size) { selectedAppPkgs.contains(apps[it].first) }
             val title = if (appProxyMode == AppProxyMode.ALLOW) "选择走隧道的应用" else "选择不走隧道的应用"
+
+            val root = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(6), dp(18), 0)
+            }
+
+            val summary = TextView(this).apply {
+                textSize = 12.5f
+                setTextColor(Color.parseColor("#475569"))
+                setPadding(0, dp(2), 0, dp(8))
+            }
+            root.addView(summary)
+
+            val search = EditText(this).apply {
+                hint = "搜索应用名或包名"
+                textSize = 13.5f
+                isSingleLine = true
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = roundBg("#F1F5F9", 12)
+                setCompoundDrawablesWithIntrinsicBounds(android.R.drawable.ic_menu_search, 0, 0, 0)
+                compoundDrawablePadding = dp(8)
+            }
+            root.addView(search)
+
+            val listScroll = ScrollView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(360)
+                ).apply { topMargin = dp(8) }
+                isFillViewport = true
+            }
+            val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            listScroll.addView(listCol)
+            root.addView(listScroll)
+
+            fun updateSummary() {
+                val n = picked.count { it }
+                summary.text = "已选 $n 个应用 · 共 ${apps.size} 个·点击行即可勾选"
+            }
+
+            fun render() {
+                listCol.removeAllViews()
+                val q = search.text.toString().trim().lowercase()
+                var shown = 0
+                for ((i, app) in apps.withIndex()) {
+                    val pkg = app.first
+                    val label = app.second
+                    if (q.isNotEmpty() && !label.lowercase().contains(q) && !pkg.lowercase().contains(q)) continue
+                    shown++
+                    val checked = picked[i]
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(dp(8), dp(8), dp(8), dp(8))
+                        background = roundBg(if (checked) "#EFF6FF" else "#FFFFFF", 12)
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(2) }
+                        setOnClickListener {
+                            picked[i] = !picked[i]
+                            render()
+                            updateSummary()
+                        }
+                    }
+                    val icon = runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
+                    if (icon != null) {
+                        row.addView(ImageView(this).apply {
+                            setImageDrawable(icon)
+                            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) }
+                        })
+                    }
+                    val nameCol = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    nameCol.addView(TextView(this).apply {
+                        text = label
+                        textSize = 13.5f
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor("#0F172A"))
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    nameCol.addView(TextView(this).apply {
+                        text = pkg
+                        textSize = 11f
+                        setTextColor(Color.parseColor("#94A3B8"))
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    row.addView(nameCol)
+                    row.addView(CheckBox(this).apply {
+                        isChecked = checked
+                        isClickable = false
+                        isFocusable = false
+                    })
+                    listCol.addView(row)
+                }
+                if (shown == 0) {
+                    listCol.addView(TextView(this).apply {
+                        text = "没有匹配的应用"
+                        textSize = 13f
+                        setTextColor(Color.parseColor("#94A3B8"))
+                        setPadding(dp(6), dp(18), 0, dp(18))
+                    })
+                }
+            }
+
+            search.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) { render() }
+            })
+
+            render()
+            updateSummary()
+
             AlertDialog.Builder(this)
                 .setTitle(title)
-                .setMultiChoiceItems(labels, checked) { _, which, isChecked -> picked[which] = isChecked }
+                .setView(root)
                 .setPositiveButton("确定") { _, _ ->
                     selectedAppPkgs.clear()
-                    apps.forEachIndexed { i, (pkg, _) -> if (picked[i]) selectedAppPkgs.add(pkg) }
+                    apps.forEachIndexed { i, app -> if (picked[i]) selectedAppPkgs.add(app.first) }
                     updateAppPickButton()
                 }
                 .setNegativeButton("取消", null)

@@ -397,10 +397,13 @@ func (a *mobileAgent) supervisorLoop(ctx context.Context) {
 			return
 		}
 		go func() {
-			_ = cli.Run(wsCtx)
+			runErr := cli.Run(wsCtx)
 			a.stateMu.Lock()
 			a.wsConnected = false
 			a.stateMu.Unlock()
+			if runErr != nil && wsCtx.Err() == nil {
+				a.setError(fmt.Errorf("网关 WebSocket（wss）连接失败: %w", runErr))
+			}
 		}()
 	}
 
@@ -447,7 +450,7 @@ func (a *mobileAgent) sendOneHeartbeat(ctx context.Context) {
 	defer a.stateMu.Unlock()
 	if err != nil {
 		a.heartbeatOK = false
-		a.lastErr = err.Error()
+		a.lastErr = describeHeartbeatErr(err, a.wsConnected)
 		return
 	}
 	a.heartbeatOK = true
@@ -456,6 +459,21 @@ func (a *mobileAgent) sendOneHeartbeat(ctx context.Context) {
 	if obs != "" {
 		a.observedIP = obs
 	}
+}
+
+// describeHeartbeatErr 把底层网络错误翻成 App 能直接展示的人话。
+// 实测典型形态：当前 Wi-Fi 到网关的 TCP 443 不通 → context deadline exceeded，
+// 而在蜂窝/其它网络下同一请求正常 —— 这不是登录态或密钥问题，说清楚可省一次误判。
+func describeHeartbeatErr(err error, wsConnected bool) string {
+	msg := strings.TrimSpace(err.Error())
+	low := strings.ToLower(msg)
+	if strings.Contains(low, "context deadline exceeded") || strings.Contains(low, "i/o timeout") || strings.Contains(low, "timeout") {
+		if wsConnected {
+			return "心跳上报超时：网关 WebSocket 已连但隧道内网络异常，稍后自动重试；" + msg
+		}
+		return "网关 WebSocket（wss）未连接，HTTP relay 兜底同样超时——当前网络到 gw.mynet.club:443 不可达；切换网络后会自动重连重试；" + msg
+	}
+	return msg
 }
 
 func (a *mobileAgent) updateVpnStats(running bool, localIP string, peersOnline, peersTotal int, rxBytes, txBytes uint64) {
