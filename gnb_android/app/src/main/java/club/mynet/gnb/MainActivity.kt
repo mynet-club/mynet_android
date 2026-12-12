@@ -107,6 +107,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var peersCountHeader: TextView
     // 本机 overlay IP（从 status.txt 解析），供互联设备列表里的「本机」行显示
     private var selfOverlayIp: String = ""
+    // 离线设备默认折叠，避免几十个不可达节点把页面撑长
+    private var offlineExpanded = false
     private lateinit var peersContainer: LinearLayout
 
     // Tab 1 (Settings) horizontal sub-tabs & panels
@@ -509,7 +511,6 @@ class MainActivity : AppCompatActivity() {
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(Color.parseColor("#1D4ED8"))
             setPadding(0, dp(2), 0, 0)
-            visibility = View.GONE
             setOnClickListener {
                 val ip = text.toString().trim()
                 if (ip.isNotEmpty()) copyToClipboard("MyNet 虚拟 IP", ip)
@@ -528,6 +529,8 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             setTextColor(Color.parseColor("#64748B"))
             setPadding(0, dp(3), 0, 0)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
         heroCard.addView(connectMetaView)
         heroCard.addView(heartbeatView)
@@ -1864,13 +1867,15 @@ class MainActivity : AppCompatActivity() {
         }
         nodeNameTitleView.text = friendlyName
 
+        // 卡片布局固定：不靠 visibility 增删行，避免连接瞬间卡片塌缩/跳动
         if (running && ip.isNotBlank()) {
             virtualIpView.text = ip
-            virtualIpView.visibility = View.VISIBLE
+            virtualIpView.setTextColor(Color.parseColor("#1D4ED8"))
             topIpPill.text = "● $ip"
             topIpPill.visibility = View.VISIBLE
         } else {
-            virtualIpView.visibility = View.GONE
+            virtualIpView.text = "—"
+            virtualIpView.setTextColor(Color.parseColor("#94A3B8"))
             topIpPill.visibility = View.GONE
         }
 
@@ -1891,9 +1896,9 @@ class MainActivity : AppCompatActivity() {
         heartbeatView.text = "$wsText · $hbText$obs" +
             if (st.lastError.isNotBlank()) "\n提示: ${formatApiError(st.lastError)}" else ""
 
+        metricsRow.visibility = View.VISIBLE
+        metricTotalView.visibility = View.VISIBLE
         if (running) {
-            metricsRow.visibility = View.VISIBLE
-            metricTotalView.visibility = View.VISIBLE
             val uptimeSec = if (GnbVpnService.connectedSinceMs > 0L) {
                 ((System.currentTimeMillis() - GnbVpnService.connectedSinceMs) / 1000L).coerceAtLeast(0L)
             } else 0L
@@ -1913,8 +1918,13 @@ class MainActivity : AppCompatActivity() {
             lastSampleMs = now
             metricTotalView.text = "累计流量: ↓ ${fmtBytes(rx)}  ↑ ${fmtBytes(tx)}"
         } else {
-            metricsRow.visibility = View.GONE
-            metricTotalView.visibility = View.GONE
+            metricUptimeVal.text = "00:00:00"
+            metricPeersVal.text = "0 / $peersTotal"
+            metricSpeedVal.text = "0 B/s"
+            metricTotalView.text = "累计流量: —"
+            lastRxBytes = -1L
+            lastTxBytes = -1L
+            lastSampleMs = 0L
         }
 
         if (activeTab == 0) {
@@ -1991,8 +2001,21 @@ class MainActivity : AppCompatActivity() {
             online.forEach { peersContainer.addView(peerRowCard(it, true, selfId)) }
         }
         if (offline.isNotEmpty()) {
-            peersContainer.addView(peerGroupLabel("离线 ${offline.size}", "#94A3B8"))
-            offline.forEach { peersContainer.addView(peerRowCard(it, false, selfId)) }
+            val label = TextView(this).apply {
+                text = if (offlineExpanded) "离线 ${offline.size}  ▾ 收起" else "离线 ${offline.size}  ▸ 展开"
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#94A3B8"))
+                setPadding(dp(2), dp(10), 0, dp(6))
+                setOnClickListener {
+                    offlineExpanded = !offlineExpanded
+                    renderPeersCards()
+                }
+            }
+            peersContainer.addView(label)
+            if (offlineExpanded) {
+                offline.forEach { peersContainer.addView(peerRowCard(it, false, selfId)) }
+            }
         }
     }
 

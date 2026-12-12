@@ -15,6 +15,7 @@ import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.system.OsConstants
 import android.util.Log
 import java.io.File
@@ -28,6 +29,8 @@ class GnbVpnService : VpnService() {
         private const val TAG = "GnbVpn"
         private const val CHANNEL_ID = "gnb_vpn_channel"
         private const val NOTIF_ID = 1001
+        // 启动后的自动重连静默期（毫秒）：避免刚连上就被网络回调触发一次"假重连"
+        private const val AUTO_RECONNECT_GUARD_MS = 15_000L
 
         const val EXTRA_ACTION = "gnb_action"
         const val EXTRA_MODE = "gnb_mode"
@@ -74,6 +77,8 @@ class GnbVpnService : VpnService() {
     private val lifecycleLock = Any()
     private var tunInterface: ParcelFileDescriptor? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastStartAtMs: Long = 0L
     @Volatile
     private var activeNetwork: Network? = null
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -268,6 +273,7 @@ class GnbVpnService : VpnService() {
         }
         currentVirtualIp = spec.localIpv4
         currentNodeId = spec.nodeId.toString()
+        lastStartAtMs = SystemClock.elapsedRealtime()
 
         runCatching { setUnderlyingNetworks(null) }
         writeStatus(formatStatus(GnbNative.nativeGetStatusSummary()))
@@ -348,6 +354,12 @@ class GnbVpnService : VpnService() {
     }
 
     private fun scheduleAutoReconnect(reason: String) {
+        // 刚连上就自动重连没有意义：启动后 15s 内的网络回调一律忽略。
+        // 否则表现就是「显示已连接 → 立刻又重连一次」，用户会以为第一次没连上。
+        if (lastStartAtMs > 0L && SystemClock.elapsedRealtime() - lastStartAtMs < AUTO_RECONNECT_GUARD_MS) {
+            Log.i(TAG, "Ignoring auto reconnect $AUTO_RECONNECT_GUARD_MS ms after start ($reason)")
+            return
+        }
         reconnectTask?.cancel(false)
         reconnectTask = scheduler.schedule({
             if (GnbNative.nativeIsRunning() && activeNetwork != null) {
