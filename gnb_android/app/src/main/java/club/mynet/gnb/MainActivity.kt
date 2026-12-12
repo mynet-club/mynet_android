@@ -124,6 +124,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gatewayToggleBtn: TextView
     private lateinit var gatewayEditBox: LinearLayout
     private lateinit var gatewayInput: EditText
+    private lateinit var loggedInBox: LinearLayout
+    private lateinit var accountEmailView: TextView
+    private lateinit var loginFormBox: LinearLayout
     private lateinit var emailInput: EditText
     private lateinit var passwordInput: EditText
     private lateinit var authResultView: TextView
@@ -367,7 +370,7 @@ class MainActivity : AppCompatActivity() {
                 b.setTypeface(null, Typeface.NORMAL)
             }
         }
-        if (subIdx == 3) refreshUi()
+        if (subIdx == 1 || subIdx == 3) refreshUi()
     }
 
     // ── Tab 0: Connect (Integrated Device Switcher + Peers) ─────
@@ -1099,7 +1102,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
         val authCard = makeCard()
-        authCard.addView(sectionTitle("登录 MyNet"))
+        authCard.addView(sectionTitle("账号"))
         authCard.addView(TextView(this).apply {
             text = "按网关域名自动识别所属网络区，无需手动填写网络区 ID。"
             textSize = 12f
@@ -1175,6 +1178,48 @@ class MainActivity : AppCompatActivity() {
         gatewayEditBox.addView(applyGwBtn)
         authCard.addView(gatewayEditBox)
 
+        // 已登录态：只显示账号与退出，不再把登录表单摆在最显眼的位置
+        loggedInBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundBg("#F0FDF4", 12)
+            setPadding(dp(14), dp(12), dp(14), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+            visibility = View.GONE
+        }
+        loggedInBox.addView(TextView(this).apply {
+            text = "已登录"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#15803D"))
+        })
+        accountEmailView = TextView(this).apply {
+            text = ""
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0F172A"))
+            setPadding(0, dp(2), 0, dp(6))
+        }
+        loggedInBox.addView(accountEmailView)
+        val logoutInBox = Button(this).apply {
+            text = "退出登录"
+            textSize = 13f
+            isAllCaps = false
+            background = roundBg("#E2E8F0", 10)
+            setTextColor(Color.parseColor("#334155"))
+            setOnClickListener { runLogout() }
+        }
+        loggedInBox.addView(logoutInBox)
+        authCard.addView(loggedInBox)
+
+        // 未登录态的登录表单（已登录时整块隐藏）
+        loginFormBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        authCard.addView(loginFormBox)
+
         // Clean Email + Password only (no tenant ID field)
         emailInput = EditText(this).apply {
             hint = "账号邮箱"
@@ -1189,8 +1234,8 @@ class MainActivity : AppCompatActivity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             transformationMethod = PasswordTransformationMethod.getInstance()
         }
-        authCard.addView(emailInput)
-        authCard.addView(passwordInput)
+        loginFormBox.addView(emailInput)
+        loginFormBox.addView(passwordInput)
 
         val authBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1218,7 +1263,7 @@ class MainActivity : AppCompatActivity() {
         }
         authBtnRow.addView(loginBtn)
         authBtnRow.addView(logoutBtn)
-        authCard.addView(authBtnRow)
+        loginFormBox.addView(authBtnRow)
 
         authResultView = TextView(this).apply {
             text = ""
@@ -1823,6 +1868,17 @@ class MainActivity : AppCompatActivity() {
         uiHandler.postDelayed({ refreshUi() }, 400)
     }
 
+    // 账号面板：已登录 = 只展示账号 + 退出；未登录 = 展示登录表单。
+    // 之前不管登录与否都把表单摆在最上面，刷新后看起来像"登录态丢了"。
+    private fun applyAccountState(st: AgentState) {
+        if (!::loggedInBox.isInitialized) return
+        loggedInBox.visibility = if (st.loggedIn) View.VISIBLE else View.GONE
+        loginFormBox.visibility = if (st.loggedIn) View.GONE else View.VISIBLE
+        if (st.loggedIn) {
+            accountEmailView.text = st.email.ifBlank { "—" }
+        }
+    }
+
     private fun refreshUi() {
         val running = GnbNative.nativeIsRunning()
         val reconnecting = GnbVpnService.isReconnecting
@@ -1912,6 +1968,7 @@ class MainActivity : AppCompatActivity() {
             else -> "—"
         }
         metaEgressView.text = st.observedIp.ifBlank { "—" }
+        applyAccountState(st)
         metaHintView.text = if (st.lastError.isNotBlank()) formatApiError(st.lastError) else "—"
         metaHintView.setTextColor(Color.parseColor(if (st.lastError.isNotBlank()) "#B45309" else "#94A3B8"))
 
