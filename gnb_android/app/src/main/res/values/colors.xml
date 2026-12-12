@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与桌面端 full-bleed AppIcon 同色（mynet_desktop/assets/icon.png 采样） -->
+    <color name="ic_launcher_background">#0F55FF</color>
+</resources>
