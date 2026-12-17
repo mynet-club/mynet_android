@@ -49,6 +49,37 @@ object LocalApiClient {
 
     fun getCloudNodes(): ApiResult = request("GET", "/api/v1/config/cloud", null, readTimeoutMs = 25000)
 
+    fun getProxyPolicy(): ApiResult = request("GET", "/api/v1/plugin/proxy", null)
+
+    fun setProxyPolicy(
+        enabled: Boolean,
+        exitNodeId: String?,
+        exitVia: String? = null,
+        region: String = "domestic"
+    ): ApiResult {
+        val exitsArr = org.json.JSONArray()
+        if (enabled && !exitNodeId.isNullOrBlank()) {
+            val exitObj = JSONObject()
+                .put("node_id", exitNodeId.trim())
+                .put("weight", 100)
+                .put("order", 1)
+                .put("enabled", true)
+            if (!exitVia.isNullOrBlank()) {
+                exitObj.put("via", exitVia.trim())
+            }
+            exitsArr.put(exitObj)
+        }
+        val safeRegion = if (region == "international") "international" else "domestic"
+        val policy = JSONObject()
+            .put("enabled", enabled && exitsArr.length() > 0)
+            .put("local_only", true)
+            .put("role", "client")
+            .put("region", safeRegion)
+            .put("policy", "whitelist")
+            .put("exits", exitsArr)
+        return request("POST", "/api/v1/plugin/proxy", JSONObject().put("policy", policy))
+    }
+
     fun getPeerNames(ids: Collection<String> = emptyList()): Map<String, String> {
         val query = if (ids.isEmpty()) "" else {
             "?ids=" + URLEncoder.encode(ids.joinToString(","), "UTF-8")
@@ -104,6 +135,9 @@ object LocalApiClient {
             val ok = obj.optBoolean("success", code in 200..299)
             val dataObj = obj.optJSONObject("data")
             val msg = obj.optString("message").ifBlank { obj.optString("error") }
+            if (!ok) {
+                android.util.Log.w("LocalApiClient", "$method $path -> HTTP $code: $msg")
+            }
             val needLogin = obj.optBoolean("need_login", code == 401)
             ApiResult(
                 ok = ok,

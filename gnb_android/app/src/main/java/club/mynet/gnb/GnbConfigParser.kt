@@ -6,11 +6,13 @@ import java.net.InetAddress
 
 enum class GnbRouteMode(val wireValue: String) {
     RULE("rule"),
+    BYPASS_LAN("bypass_lan"),
     GLOBAL("global");
 
     companion object {
         fun fromString(raw: String?): GnbRouteMode? = when (raw?.trim()?.lowercase()) {
             "rule", "split" -> RULE
+            "bypass_lan", "smart", "proxy_split" -> BYPASS_LAN
             "global", "all" -> GLOBAL
             else -> null
         }
@@ -34,12 +36,13 @@ data class GnbTunSpec(
     val dnsServers: List<String>,
     val allowedApps: List<String>,
     val disallowedApps: List<String>,
-    val hasDefaultGatewayInRouteConf: Boolean
+    val hasDefaultGatewayInRouteConf: Boolean,
+    val hasProxyExitInProxyConf: Boolean
 )
 
 object GnbConfigParser {
 
-    private val DEFAULT_GLOBAL_DNS = listOf("1.1.1.1", "8.8.8.8")
+    private val DEFAULT_CLEAN_DNS = listOf("1.1.1.1", "8.8.8.8")
 
     fun parseAndValidate(confDir: File, modeOverride: GnbRouteMode? = null): GnbTunSpec {
         require(confDir.isDirectory) { "Config directory does not exist: ${confDir.absolutePath}" }
@@ -139,14 +142,13 @@ object GnbConfigParser {
         }
 
         val resolvedMode = modeOverride ?: fileMode
+        val hasProxyExit = parseHasProxyExit(File(confDir, "proxy.conf"))
         val localSubnet = GnbRouteEntry(maskNetwork(resolvedIpv4, localPrefix), localPrefix)
         val allRoutes = linkedSetOf(localSubnet).apply { addAll(extraRoutes) }.toList()
-        val resolvedDns = if (dnsList.isNotEmpty()) {
-            dnsList.toList()
-        } else if (resolvedMode == GnbRouteMode.GLOBAL) {
-            DEFAULT_GLOBAL_DNS
-        } else {
-            emptyList()
+        val resolvedDns = when {
+            dnsList.isNotEmpty() -> dnsList.toList()
+            resolvedMode == GnbRouteMode.GLOBAL || resolvedMode == GnbRouteMode.BYPASS_LAN || hasProxyExit -> DEFAULT_CLEAN_DNS
+            else -> emptyList()
         }
 
         return GnbTunSpec(
@@ -161,11 +163,30 @@ object GnbConfigParser {
             dnsServers = resolvedDns,
             allowedApps = allowedApps.toList(),
             disallowedApps = disallowedApps.toList(),
-            hasDefaultGatewayInRouteConf = hasDefaultGw
+            hasDefaultGatewayInRouteConf = hasDefaultGw,
+            hasProxyExitInProxyConf = hasProxyExit
         )
     }
 
-    private fun isValidIpv4(ip: String): Boolean {
+    private fun parseHasProxyExit(proxyConf: File): Boolean {
+        if (!proxyConf.isFile) return false
+        var proxyOn = false
+        var hasExit = false
+        proxyConf.forEachLine { raw ->
+            val line = raw.substringBefore('#').trim()
+            if (line.isEmpty()) return@forEachLine
+            val parts = line.split(Regex("\\s+"))
+            if (parts.size >= 2) {
+                when (parts[0].lowercase()) {
+                    "proxy" -> proxyOn = parts[1].lowercase() in setOf("on", "1", "true", "yes")
+                    "exit" -> if (parts[1].isNotBlank()) hasExit = true
+                }
+            }
+        }
+        return proxyOn && hasExit
+    }
+
+    fun isValidIpv4(ip: String): Boolean {
         return try {
             InetAddress.getByName(ip) is Inet4Address
         } catch (_: Exception) {

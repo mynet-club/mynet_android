@@ -22,6 +22,7 @@
 #include "gnb_conf_file.h"
 #include "gnb_log.h"
 #include "gnb_address.h"
+#include "gnb_proxy.h"
 
 #define LOG_TAG "GnbNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
@@ -35,6 +36,7 @@ extern gnb_pf_t *gnb_pf_mods[];
 typedef int (*gnb_android_protect_fn)(int fd);
 extern void gnb_android_set_tun_fd(int tun_fd);
 extern void gnb_android_set_protect_callback(gnb_android_protect_fn cb);
+extern void gnb_android_set_smart_dns(int enabled, const char *overseas_dns_ip);
 
 /* Required by upstream gnb_core.c (originally defined in src/cli/gnb.c) */
 void log_out_description(gnb_log_ctx_t *log) {
@@ -280,7 +282,10 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
         return -5;
     }
 
-    LOGI("OpenGNB started: local_uuid=%llu", (unsigned long long)core->local_node->uuid64);
+    LOGI("OpenGNB started: local_uuid=%llu proxy_enabled=%d proxy_client=%d groups=%d",
+         (unsigned long long)core->local_node->uuid64,
+         gnb_proxy_enabled(), gnb_proxy_is_client(),
+         gnb_proxy_cfg_active() ? gnb_proxy_cfg_active()->group_count : 0);
     pthread_mutex_unlock(&g_state_lock);
     return 0;
 }
@@ -329,7 +334,9 @@ Java_club_mynet_gnb_GnbNative_nativeGetStatusSummary(JNIEnv *env, jclass clazz) 
     char buf[1024];
     buf[0] = '\0';
 
-    pthread_mutex_lock(&g_state_lock);
+    if (pthread_mutex_trylock(&g_state_lock) != 0) {
+        return (*env)->NewStringUTF(env, "STOPPED");
+    }
     if (!g_running || NULL == g_gnb_core || NULL == g_gnb_core->ctl_block) {
         snprintf(buf, sizeof(buf), "STOPPED");
     } else {
@@ -364,13 +371,28 @@ Java_club_mynet_gnb_GnbNative_nativeGetStatusSummary(JNIEnv *env, jclass clazz) 
     return (*env)->NewStringUTF(env, buf);
 }
 
+static int is_public_ipv4(uint32_t addr_nbo) {
+    uint32_t h = ntohl(addr_nbo);
+    uint8_t a = (uint8_t)(h >> 24);
+    uint8_t b = (uint8_t)((h >> 16) & 0xFF);
+    if (a == 0 || a == 10 || a == 127) return 0;
+    if (a == 100 && (b >= 64 && b <= 127)) return 0;
+    if (a == 169 && b == 254) return 0;
+    if (a == 172 && (b >= 16 && b <= 31)) return 0;
+    if (a == 192 && b == 168) return 0;
+    if (a >= 224) return 0;
+    return 1;
+}
+
 JNIEXPORT jstring JNICALL
 Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
     (void)clazz;
     char buf[16384];
     size_t off = 0;
 
-    pthread_mutex_lock(&g_state_lock);
+    if (pthread_mutex_trylock(&g_state_lock) != 0) {
+        return (*env)->NewStringUTF(env, "[]");
+    }
     if (!g_running || NULL == g_gnb_core || NULL == g_gnb_core->ctl_block ||
         NULL == g_gnb_core->ctl_block->node_zone) {
         pthread_mutex_unlock(&g_state_lock);
@@ -390,17 +412,46 @@ Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
         }
         char ip4[GNB_IP6_PORT_STRING_SIZE];
         gnb_in4_addr_str(&n->tun_addr4, ip4, 0);
+        char wan_ip4[GNB_IP6_PORT_STRING_SIZE];
+        wan_ip4[0] = '\0';
+        if (n->udp_sockaddr4.sin_addr.s_addr != 0 && is_public_ipv4(n->udp_sockaddr4.sin_addr.s_addr)) {
+            gnb_in4_addr_str(&n->udp_sockaddr4.sin_addr, wan_ip4, 0);
+        } else if (n->detect_addr4.s_addr != 0 && is_public_ipv4(n->detect_addr4.s_addr)) {
+            gnb_in4_addr_str(&n->detect_addr4, wan_ip4, 0);
+        } else {
+            const gnb_address_list_t *lists[3] = {
+                (const gnb_address_list_t *)n->dynamic_address_block,
+                (const gnb_address_list_t *)n->static_address_block,
+                (const gnb_address_list_t *)n->resolv_address_block
+            };
+            for (int li = 0; li < 3 && wan_ip4[0] == '\0'; li++) {
+                const gnb_address_list_t *al = lists[li];
+                if (al != NULL && al->num > 0) {
+                    for (size_t ai = 0; ai < al->num; ai++) {
+                        if (al->array[ai].type == AF_INET) {
+                            struct in_addr a4;
+                            memcpy(&a4, al->array[ai].m_address4, sizeof(a4));
+                            if (a4.s_addr != 0 && is_public_ipv4(a4.s_addr)) {
+                                gnb_in4_addr_str(&a4, wan_ip4, 0);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         int direct = (GNB_NODE_STATUS_IPV4_PONG & n->udp_addr_status) ? 1 : 0;
         long long latency_ms = (long long)(n->addr4_ping_latency_usec / 1000);
         if (latency_ms < 0) {
             latency_ms = 0;
         }
         off += (size_t)snprintf(buf + off, sizeof(buf) - off,
-                 "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"direct\":%s,\"latency_ms\":%lld,"
+                 "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"wan_ip\":\"%s\",\"direct\":%s,\"latency_ms\":%lld,"
                  "\"rx\":%llu,\"tx\":%llu,\"last_seen\":%llu}",
                  first ? "" : ",",
                  (unsigned long long)n->uuid64,
                  ip4,
+                 wan_ip4,
                  direct ? "true" : "false",
                  latency_ms,
                  (unsigned long long)n->in_bytes,
@@ -411,4 +462,17 @@ Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
     snprintf(buf + off, sizeof(buf) - off, "]");
     pthread_mutex_unlock(&g_state_lock);
     return (*env)->NewStringUTF(env, buf);
+}
+
+JNIEXPORT void JNICALL
+Java_club_mynet_gnb_GnbNative_nativeSetSmartDns(JNIEnv *env, jclass clazz, jboolean enabled, jstring jOverseasDns) {
+    (void)clazz;
+    const char *dns_ip = NULL;
+    if (jOverseasDns != NULL) {
+        dns_ip = (*env)->GetStringUTFChars(env, jOverseasDns, NULL);
+    }
+    gnb_android_set_smart_dns(enabled ? 1 : 0, dns_ip);
+    if (dns_ip != NULL) {
+        (*env)->ReleaseStringUTFChars(env, jOverseasDns, dns_ip);
+    }
 }

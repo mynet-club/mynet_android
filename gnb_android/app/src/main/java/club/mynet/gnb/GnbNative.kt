@@ -47,4 +47,7 @@ object GnbNative {
 
     @JvmStatic
     external fun nativeGetPeersJson(): String
+
+    @JvmStatic
+    external fun nativeSetSmartDns(enabled: Boolean, overseasDnsIpv4: String)
 }

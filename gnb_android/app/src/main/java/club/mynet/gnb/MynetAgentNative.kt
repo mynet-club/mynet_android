@@ -52,6 +52,8 @@ object MynetAgentNative {
         txBytes: Long
     )
     @JvmStatic external fun nativeGetState(): String
+    @JvmStatic external fun nativeDnsReload(): String
+    @JvmStatic external fun nativeDnsRefreshBaseline(): String
 
     fun getMynetHomeDir(context: Context): File {
         val dir = File(context.applicationContext.filesDir, "mynet")

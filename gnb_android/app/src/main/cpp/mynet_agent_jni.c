@@ -15,6 +15,8 @@ typedef char* (*fn_str0)(void);
 typedef char* (*fn_login)(char *, char *, char *);
 typedef char* (*fn_sync)(int);
 typedef void  (*fn_stats)(int, char *, int, int, long long, long long);
+typedef int   (*fn_dns_should_proxy)(const char *);
+typedef int   (*fn_dns_query_dom)(const unsigned char *, int, unsigned char *, int);
 
 static void *g_lib = NULL;
 static fn_free_str p_free = NULL;
@@ -29,6 +31,10 @@ static fn_str1     p_claim_token = NULL;
 static fn_sync     p_sync_bundle = NULL;
 static fn_stats    p_update_stats = NULL;
 static fn_str0     p_get_state = NULL;
+static fn_dns_should_proxy p_dns_should_proxy = NULL;
+static fn_dns_query_dom    p_dns_query_dom = NULL;
+static fn_str0             p_dns_reload = NULL;
+static fn_str0             p_dns_refresh = NULL;
 
 static int ensure_loaded(void) {
     if (g_lib != NULL) return 1;
@@ -49,7 +55,21 @@ static int ensure_loaded(void) {
     p_sync_bundle  = (fn_sync)dlsym(g_lib, "MynetAgentSyncBundle");
     p_update_stats = (fn_stats)dlsym(g_lib, "MynetAgentUpdateVpnStats");
     p_get_state    = (fn_str0)dlsym(g_lib, "MynetAgentGetState");
+    p_dns_should_proxy = (fn_dns_should_proxy)dlsym(g_lib, "MynetDnsShouldProxy");
+    p_dns_query_dom    = (fn_dns_query_dom)dlsym(g_lib, "MynetDnsQueryDomestic");
+    p_dns_reload       = (fn_str0)dlsym(g_lib, "MynetDnsReload");
+    p_dns_refresh      = (fn_str0)dlsym(g_lib, "MynetDnsRefreshBaseline");
     return (p_start != NULL && p_free != NULL && p_get_state != NULL);
+}
+
+int mynet_dns_should_proxy(const char *qname) {
+    if (!ensure_loaded() || !p_dns_should_proxy || !qname) return 0;
+    return p_dns_should_proxy(qname);
+}
+
+int mynet_dns_query_domestic(const unsigned char *req, int req_len, unsigned char *resp, int resp_cap) {
+    if (!ensure_loaded() || !p_dns_query_dom) return -1;
+    return p_dns_query_dom(req, req_len, resp, resp_cap);
 }
 
 static jstring consume_cstr(JNIEnv *env, char *cstr) {
@@ -167,4 +187,18 @@ Java_club_mynet_gnb_MynetAgentNative_nativeGetState(JNIEnv *env, jclass cls) {
     (void)cls;
     if (!ensure_loaded() || !p_get_state) return err_not_loaded(env);
     return consume_cstr(env, p_get_state());
+}
+
+JNIEXPORT jstring JNICALL
+Java_club_mynet_gnb_MynetAgentNative_nativeDnsReload(JNIEnv *env, jclass cls) {
+    (void)cls;
+    if (!ensure_loaded() || !p_dns_reload) return err_not_loaded(env);
+    return consume_cstr(env, p_dns_reload());
+}
+
+JNIEXPORT jstring JNICALL
+Java_club_mynet_gnb_MynetAgentNative_nativeDnsRefreshBaseline(JNIEnv *env, jclass cls) {
+    (void)cls;
+    if (!ensure_loaded() || !p_dns_refresh) return err_not_loaded(env);
+    return consume_cstr(env, p_dns_refresh());
 }

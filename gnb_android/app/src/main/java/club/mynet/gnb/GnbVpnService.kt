@@ -81,7 +81,8 @@ class GnbVpnService : VpnService() {
     private var lastStartAtMs: Long = 0L
     @Volatile
     private var activeNetwork: Network? = null
-    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private var scheduler = Executors.newSingleThreadScheduledExecutor()
+    private var vpnExec = Executors.newSingleThreadExecutor()
     private var statusTask: ScheduledFuture<*>? = null
     private var reconnectTask: ScheduledFuture<*>? = null
     private var preserveErrorStatus = false
@@ -93,21 +94,27 @@ class GnbVpnService : VpnService() {
         return when (action) {
             ACTION_START -> {
                 val modeOverride = GnbRouteMode.fromString(intent?.getStringExtra(EXTRA_MODE))
-                if (startGnb(modeOverride)) START_STICKY else START_NOT_STICKY
+                startForegroundWithNotification("正在建立加密隧道...")
+                vpnExec.execute { startGnb(modeOverride) }
+                START_STICKY
             }
             ACTION_RECONNECT -> {
                 val modeOverride = GnbRouteMode.fromString(intent?.getStringExtra(EXTRA_MODE)) ?: activeMode
-                if (restartGnbInPlace(modeOverride, "手动重连")) START_STICKY else START_NOT_STICKY
+                startForegroundWithNotification("正在重连...")
+                vpnExec.execute { restartGnbInPlace(modeOverride, "手动重连") }
+                START_STICKY
             }
             ACTION_STOP -> {
                 preserveErrorStatus = false
-                stopGnb()
+                vpnExec.execute { stopGnb() }
                 START_NOT_STICKY
             }
             ACTION_STATUS -> {
-                val summary = formatStatus(GnbNative.nativeGetStatusSummary())
-                writeStatus(summary)
-                Log.i(TAG, "STATUS: $summary")
+                vpnExec.execute {
+                    val summary = formatStatus(GnbNative.nativeGetStatusSummary())
+                    writeStatus(summary)
+                    Log.i(TAG, "STATUS: $summary")
+                }
                 if (GnbNative.nativeIsRunning()) START_STICKY else START_NOT_STICKY
             }
             else -> START_NOT_STICKY
@@ -117,13 +124,16 @@ class GnbVpnService : VpnService() {
     override fun onRevoke() {
         Log.w(TAG, "VPN permission revoked by system")
         preserveErrorStatus = false
-        stopGnb()
+        vpnExec.execute { stopGnb() }
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        stopGnb()
-        scheduler.shutdownNow()
+        statusTask?.cancel(false)
+        statusTask = null
+        reconnectTask?.cancel(false)
+        reconnectTask = null
+        vpnExec.execute { stopGnb() }
         super.onDestroy()
     }
 
@@ -180,7 +190,11 @@ class GnbVpnService : VpnService() {
         }
 
         activeMode = spec.routeMode
-        val modeCn = if (spec.routeMode == GnbRouteMode.RULE) "智能分流" else "全局模式"
+        val modeCn = when (spec.routeMode) {
+            GnbRouteMode.RULE -> "仅内网"
+            GnbRouteMode.BYPASS_LAN -> "智能分流"
+            GnbRouteMode.GLOBAL -> "全局模式"
+        }
         updateNotification("正在连接 · $modeCn (${spec.localIpv4})")
 
         val builder = Builder()
@@ -191,10 +205,13 @@ class GnbVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
-        // Align with WireGuard Android: allow both AF_INET and AF_INET6 dual-stack sockets
-        // even when only IPv4 routes are installed (prevents apps using IPv6 dual-stack sockets from failing).
+        // In RULE mode (overlay only) or when IPv6 route is explicitly enabled, allow AF_INET6.
+        // In BYPASS_LAN / GLOBAL IPv4-only proxy modes, do NOT call allowFamily(AF_INET6),
+        // otherwise Android leaks IPv6 traffic (e.g. Google/Play Store AAAA) directly out wlan0/wwan.
         builder.allowFamily(OsConstants.AF_INET)
-        builder.allowFamily(OsConstants.AF_INET6)
+        if (spec.enableIpv6Route || spec.routeMode == GnbRouteMode.RULE) {
+            builder.allowFamily(OsConstants.AF_INET6)
+        }
 
         if (spec.enableIpv6Route) {
             builder.addAddress(spec.localIpv6, 96)
@@ -207,17 +224,83 @@ class GnbVpnService : VpnService() {
                     builder.addRoute(route.network, route.prefixLength)
                 }
             }
+            GnbRouteMode.BYPASS_LAN -> {
+                builder.addRoute("0.0.0.0", 0)
+                val region = SplitRoutingHelper.detectRegion(this)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    // 1. 排除所有内网与保留段
+                    val lanCidrs = listOf(
+                        "10.0.0.0" to 8,
+                        "172.16.0.0" to 12,
+                        "192.168.0.0" to 16,
+                        "100.64.0.0" to 10,
+                        "169.254.0.0" to 16,
+                        "127.0.0.0" to 8,
+                        "224.0.0.0" to 4,
+                        "255.255.255.255" to 32
+                    )
+                    var lanExcluded = 0
+                    for ((net, prefix) in lanCidrs) {
+                        val addr = SplitRoutingHelper.parseIpv4Address(net) ?: continue
+                        runCatching {
+                            builder.excludeRoute(android.net.IpPrefix(addr, prefix))
+                            lanExcluded++
+                        }.onFailure {
+                            Log.w(TAG, "excludeRoute($net/$prefix) failed: ${it.message}")
+                        }
+                    }
+                    // 2. 按所在区域排除国内（domestic -> chinaip.txt，international -> interip.txt）
+                    val geoCidrs = SplitRoutingHelper.loadBypassCidrs(this, region)
+                    var geoExcluded = 0
+                    for ((addr, prefix) in geoCidrs) {
+                        runCatching {
+                            builder.excludeRoute(android.net.IpPrefix(addr, prefix))
+                            geoExcluded++
+                        }
+                    }
+                    // 3. 逐行添加 route.conf 中的组网内网地址段（最长前缀匹配优先走 tun0）
+                    for (route in spec.routes) {
+                        builder.addRoute(route.network, route.prefixLength)
+                    }
+                    // 4. 虚拟智能 DNS (198.18.0.53/32) + 海外干净 DNS (/32) 均走 tun0
+                    val virtualDnsAddr = SplitRoutingHelper.parseIpv4Address("198.18.0.53")
+                    if (virtualDnsAddr != null) {
+                        runCatching { builder.addRoute(virtualDnsAddr, 32) }
+                    }
+                    for (dns in spec.dnsServers) {
+                        val dnsAddr = SplitRoutingHelper.parseIpv4Address(dns) ?: continue
+                        runCatching {
+                            builder.addRoute(dnsAddr, 32)
+                        }.onFailure {
+                            Log.w(TAG, "addRoute($dns/32) failed: ${it.message}")
+                        }
+                    }
+                    Log.i(TAG, "BYPASS_LAN applied: region=$region, lanExcluded=$lanExcluded, geoExcluded=$geoExcluded, overlayRoutes=${spec.routes.size}, smartDns=198.18.0.53")
+                } else {
+                    Log.w(TAG, "BYPASS_LAN on API ${Build.VERSION.SDK_INT}: excludeRoute requires API 33+, falling back to 0.0.0.0/0")
+                }
+                if (!spec.hasDefaultGatewayInRouteConf && !spec.hasProxyExitInProxyConf) {
+                    Log.w(TAG, "BYPASS_LAN mode enabled without 0.0.0.0/0 gateway or proxy.conf exit")
+                }
+            }
             GnbRouteMode.GLOBAL -> {
                 builder.addRoute("0.0.0.0", 0)
-                if (!spec.hasDefaultGatewayInRouteConf) {
-                    Log.w(TAG, "GLOBAL mode enabled without 0.0.0.0/0 gateway peer in route.conf")
+                if (!spec.hasDefaultGatewayInRouteConf && !spec.hasProxyExitInProxyConf) {
+                    Log.w(TAG, "GLOBAL mode enabled without 0.0.0.0/0 gateway or proxy.conf exit")
                 }
             }
         }
 
-        for (dns in spec.dnsServers) {
-            runCatching { builder.addDnsServer(dns) }
-                .onFailure { Log.w(TAG, "addDnsServer($dns) failed: ${it.message}") }
+        val overseasDns = spec.dnsServers.firstOrNull { GnbConfigParser.isValidIpv4(it) } ?: "1.1.1.1"
+        val useSmartDns = (spec.routeMode == GnbRouteMode.BYPASS_LAN)
+        if (useSmartDns) {
+            runCatching { builder.addDnsServer("198.18.0.53") }
+                .onFailure { Log.w(TAG, "addDnsServer(198.18.0.53) failed: ${it.message}") }
+        } else {
+            for (dns in spec.dnsServers) {
+                runCatching { builder.addDnsServer(dns) }
+                    .onFailure { Log.w(TAG, "addDnsServer($dns) failed: ${it.message}") }
+            }
         }
 
         if (spec.allowedApps.isNotEmpty()) {
@@ -250,6 +333,7 @@ class GnbVpnService : VpnService() {
 
         tunInterface = pfd
         GnbNative.attachVpnService(this)
+        GnbNative.nativeSetSmartDns(useSmartDns, overseasDns)
 
         val rc = GnbNative.nativeStart(confDir.absolutePath, runDir.absolutePath, pfd.fd)
         if (rc != 0) {
@@ -378,6 +462,9 @@ class GnbVpnService : VpnService() {
 
     private fun startStatusReporter() {
         statusTask?.cancel(false)
+        if (scheduler.isShutdown) {
+            scheduler = Executors.newSingleThreadScheduledExecutor()
+        }
         statusTask = scheduler.scheduleWithFixedDelay({
             val raw = GnbNative.nativeGetStatusSummary()
             pushStatsToAgent(raw)
@@ -492,5 +579,28 @@ class GnbVpnService : VpnService() {
             .addAction(stopAction)
             .setOngoing(true)
             .build()
+    }
+
+    private fun overlapsAnyRoute(net: String, prefix: Int, routes: List<GnbRouteEntry>): Boolean {
+        val aNet = ipv4ToInt(net) ?: return false
+        val aMask = if (prefix == 0) 0 else (-1 shl (32 - prefix))
+        for (r in routes) {
+            val bNet = ipv4ToInt(r.network) ?: continue
+            val bMask = if (r.prefixLength == 0) 0 else (-1 shl (32 - r.prefixLength))
+            val commonMask = if (prefix <= r.prefixLength) aMask else bMask
+            if ((aNet and commonMask) == (bNet and commonMask)) return true
+        }
+        return false
+    }
+
+    private fun ipv4ToInt(ip: String): Int? {
+        return runCatching {
+            val bytes = java.net.InetAddress.getByName(ip).address
+            if (bytes.size != 4) return null
+            ((bytes[0].toInt() and 0xFF) shl 24) or
+                ((bytes[1].toInt() and 0xFF) shl 16) or
+                ((bytes[2].toInt() and 0xFF) shl 8) or
+                (bytes[3].toInt() and 0xFF)
+        }.getOrNull()
     }
 }

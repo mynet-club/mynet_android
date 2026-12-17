@@ -32,6 +32,7 @@ set(GNB_CRYPTO_SRCS
 
 set(GNB_CORE_SRCS
     ${GNB_ROOT}/src/gnb_core.c
+    ${GNB_ROOT}/src/gnb_proxy.c
     ${GNB_ROOT}/src/gnb_argv.c
     ${GNB_ROOT}/src/gnb_daemon.c
     ${GNB_ROOT}/src/gnb_worker.c

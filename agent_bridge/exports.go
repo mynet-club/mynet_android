@@ -363,4 +363,53 @@ func MynetAgentGetState() *C.char {
 	})
 }
 
+//export MynetDnsShouldProxy
+func MynetDnsShouldProxy(qname *C.char) C.int {
+	if qname == nil {
+		return 0
+	}
+	if globalSmartDNS.ShouldProxy(C.GoString(qname)) {
+		return 1
+	}
+	return 0
+}
+
+//export MynetDnsQueryDomestic
+func MynetDnsQueryDomestic(req *C.uchar, reqLen C.int, respBuf *C.uchar, respCap C.int) C.int {
+	if req == nil || respBuf == nil || reqLen <= 0 || respCap <= 0 {
+		return -1
+	}
+	raw := C.GoBytes(unsafe.Pointer(req), reqLen)
+	resp, err := queryDomesticDNS(raw)
+	if err != nil || len(resp) == 0 || len(resp) > int(respCap) {
+		return -1
+	}
+	dst := unsafe.Slice((*byte)(unsafe.Pointer(respBuf)), int(respCap))
+	copy(dst, resp)
+	return C.int(len(resp))
+}
+
+//export MynetDnsReload
+func MynetDnsReload() *C.char {
+	cp, cd, bl := globalSmartDNS.ReloadCustom()
+	return toCJSON(map[string]any{
+		"ok":            true,
+		"custom_proxy":  cp,
+		"custom_direct": cd,
+		"baseline":      bl,
+	})
+}
+
+//export MynetDnsRefreshBaseline
+func MynetDnsRefreshBaseline() *C.char {
+	n, err := globalSmartDNS.RefreshBaselineNow()
+	if err != nil {
+		return errResp(err.Error())
+	}
+	return toCJSON(map[string]any{
+		"ok":       true,
+		"baseline": n,
+	})
+}
+
 func main() {}
