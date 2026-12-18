@@ -19,6 +19,9 @@
 #define GNB_WORKER_TYPE_H
 
 #include <stdint.h>
+#ifdef __ANDROID__
+#include <pthread.h>
+#endif
 #include "gnb_ring_buffer_fixed.h"
 
 typedef struct _gnb_worker_t gnb_worker_t;
@@ -43,6 +46,12 @@ typedef struct _gnb_worker_t {
     volatile int thread_worker_ready_flag;
     volatile int thread_worker_run_flag;
     void *ctx;
+#ifdef __ANDROID__
+    pthread_mutex_t wake_lock;
+    pthread_cond_t  wake_cond;
+    int wake_pending;
+    int wake_initialized;
+#endif
 } gnb_worker_t;
 
 typedef struct _gnb_worker_ring_t {

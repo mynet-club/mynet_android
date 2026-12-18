@@ -56,6 +56,7 @@ type mobileAgent struct {
 	observedIP      string
 	deviceReported  string // nodeID whose deviceinfo was reported
 	bundleRev       atomic.Int64
+	hbInFlight      atomic.Bool
 
 	statsMu sync.RWMutex
 	stats   vpnStatsSnapshot
@@ -459,8 +460,11 @@ func (a *mobileAgent) supervisorLoop(ctx context.Context) {
 		}()
 	}
 
-	retryTick := time.NewTicker(5 * time.Second)
-	defer retryTick.Stop()
+	// 智能退避巡检：WS 已连接时 30s 轻巡检，未连接时 5s->10s->20s->30s 指数退避，
+	// 避免后台每 5s 无条件读盘。配置变更由 reloadCh 立即触发。
+	backoff := 5 * time.Second
+	retryTimer := time.NewTimer(backoff)
+	defer retryTimer.Stop()
 
 	ensureSession()
 	for {
@@ -468,18 +472,51 @@ func (a *mobileAgent) supervisorLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-a.reloadCh:
+			backoff = 5 * time.Second
 			ensureSession()
-			go func() {
-				hctx, hc := context.WithTimeout(ctx, 10*time.Second)
-				defer hc()
-				a.sendOneHeartbeat(hctx)
-			}()
-		case <-retryTick.C:
-			ensureSession()
+			a.triggerHeartbeatAsync(ctx)
+			if !retryTimer.Stop() {
+				select {
+				case <-retryTimer.C:
+				default:
+				}
+			}
+			retryTimer.Reset(backoff)
+		case <-retryTimer.C:
+			a.stateMu.RLock()
+			connected := a.wsConnected
+			a.stateMu.RUnlock()
+			if connected && wsCancel != nil {
+				backoff = 30 * time.Second
+			} else {
+				ensureSession()
+				if backoff < 30*time.Second {
+					backoff *= 2
+					if backoff > 30*time.Second {
+						backoff = 30 * time.Second
+					}
+				}
+			}
+			retryTimer.Reset(backoff)
 		case <-hbTick.C:
-			a.sendOneHeartbeat(ctx)
+			a.triggerHeartbeatAsync(ctx)
 		}
 	}
+}
+
+func (a *mobileAgent) triggerHeartbeatAsync(ctx context.Context) {
+	if ctx == nil || ctx.Err() != nil {
+		return
+	}
+	if !a.hbInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer a.hbInFlight.Store(false)
+		hctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		a.sendOneHeartbeat(hctx)
+	}()
 }
 
 func (a *mobileAgent) sendOneHeartbeat(ctx context.Context) {
@@ -544,13 +581,9 @@ func (a *mobileAgent) updateVpnStats(running bool, localIP string, peersOnline, 
 	a.stats.TxBytes = txBytes
 	a.statsMu.Unlock()
 
-	// Trigger immediate heartbeat on VPN state transition (start/stop)
+	// Trigger immediate heartbeat on VPN state transition (start/stop), deduplicated via hbInFlight
 	if running != prevRunning && a.started {
-		go func() {
-			if a.ctx != nil {
-				a.sendOneHeartbeat(a.ctx)
-			}
-		}()
+		a.triggerHeartbeatAsync(a.ctx)
 	}
 }
 

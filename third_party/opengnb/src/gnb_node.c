@@ -337,10 +337,23 @@ void gnb_send_available_address_list(gnb_core_t *gnb_core, gnb_address_list_t *a
     }
 }
 
+#ifdef __ANDROID__
+static inline int gnb_android_core_stopping(gnb_core_t *gnb_core) {
+    return (NULL != gnb_core && NULL != gnb_core->ctl_block &&
+            NULL != gnb_core->ctl_block->core_zone &&
+            GNB_CORE_FLAG_STOP == gnb_core->ctl_block->core_zone->gnb_core_flag);
+}
+#endif
+
 void gnb_send_address_list_through_all_sockets(gnb_core_t *gnb_core, gnb_address_list_t *address_list, gnb_payload16_t *payload, uint32_t interval_usec) {
     int i;
     for ( i=0; i<address_list->num; i++ ) {
-         gnb_send_to_address_through_all_sockets(gnb_core, &address_list->array[i], payload, interval_usec);
+#ifdef __ANDROID__
+        if (gnb_android_core_stopping(gnb_core)) {
+            return;
+        }
+#endif
+        gnb_send_to_address_through_all_sockets(gnb_core, &address_list->array[i], payload, interval_usec);
     }
 }
 
@@ -350,6 +363,11 @@ void gnb_send_to_address_through_all_sockets(gnb_core_t *gnb_core, gnb_address_t
     if ( 0 == address->port ) {
         return;
     }
+#ifdef __ANDROID__
+    if (gnb_android_core_stopping(gnb_core)) {
+        return;
+    }
+#endif
     int i;
     if ( AF_INET6 == address->type ) {
         memset(&in6,0,sizeof(struct sockaddr_in6));
@@ -357,8 +375,15 @@ void gnb_send_to_address_through_all_sockets(gnb_core_t *gnb_core, gnb_address_t
         in6.sin6_port = address->port;
         memcpy(&in6.sin6_addr, address->address.addr6, 16);
         for (i=0; i<gnb_core->conf->udp6_socket_num; i++) {
+#ifdef __ANDROID__
+            if (gnb_android_core_stopping(gnb_core)) {
+                return;
+            }
+#endif
             sendto(gnb_core->udp_ipv6_sockets[i], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in6, sizeof(struct sockaddr_in6) );
-            GNB_SLEEP_MILLISECOND( interval_usec/1000 );
+            if (interval_usec >= 1000) {
+                GNB_SLEEP_MILLISECOND( interval_usec/1000 );
+            }
         }
     }
     if ( AF_INET == address->type ) {
@@ -367,8 +392,15 @@ void gnb_send_to_address_through_all_sockets(gnb_core_t *gnb_core, gnb_address_t
         in.sin_port = address->port;
         memcpy(&in.sin_addr, address->address.addr4, 4);
         for (i=0; i<gnb_core->conf->udp4_socket_num; i++) {
+#ifdef __ANDROID__
+            if (gnb_android_core_stopping(gnb_core)) {
+                return;
+            }
+#endif
             sendto(gnb_core->udp_ipv4_sockets[i], (void *)payload, GNB_PAYLOAD16_FRAME_SIZE(payload), 0, (struct sockaddr *)&in, sizeof(struct sockaddr_in));
-            GNB_SLEEP_MILLISECOND( interval_usec/1000 );
+            if (interval_usec >= 1000) {
+                GNB_SLEEP_MILLISECOND( interval_usec/1000 );
+            }
         }
     }
 }

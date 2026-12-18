@@ -41,6 +41,7 @@ type smartDNSMatcher struct {
 	domains            map[string]struct{}
 	customProxyDomains map[string]struct{}
 	directDomains      map[string]struct{}
+	refreshOnce        sync.Once
 }
 
 var globalSmartDNS = &smartDNSMatcher{
@@ -93,7 +94,9 @@ func (m *smartDNSMatcher) InitFromHome(homeDir string) {
 		m.loadBaseline(strings.Split(string(raw), "\n"))
 	}
 	m.ReloadCustom()
-	go m.refreshLoop(cachePath)
+	m.refreshOnce.Do(func() {
+		go m.refreshLoop(cachePath)
+	})
 }
 
 func (m *smartDNSMatcher) ReloadCustom() (customProxyCount, customDirectCount, baselineCount int) {
@@ -218,12 +221,12 @@ func queryDomesticDNS(req []byte) ([]byte, error) {
 	upstreams := []string{"223.5.5.5:53", "119.29.29.29:53"}
 	var lastErr error
 	for _, up := range upstreams {
-		conn, err := net.DialTimeout("udp4", up, 1200*time.Millisecond)
+		conn, err := net.DialTimeout("udp4", up, 800*time.Millisecond)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		_ = conn.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+		_ = conn.SetDeadline(time.Now().Add(1000 * time.Millisecond))
 		if _, err := conn.Write(req); err != nil {
 			lastErr = err
 			_ = conn.Close()

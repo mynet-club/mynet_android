@@ -37,7 +37,7 @@ object GnbNative {
     external fun nativeStart(confDir: String, runDir: String, tunFd: Int): Int
 
     @JvmStatic
-    external fun nativeStop()
+    external fun nativeStop(detachedTunFd: Int)
 
     @JvmStatic
     external fun nativeIsRunning(): Boolean

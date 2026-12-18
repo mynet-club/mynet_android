@@ -610,7 +610,11 @@ static void* thread_worker_func( void *data ) {
             sync_node(gnb_node_worker);
             node_worker_ctx->last_sync_ts_sec = node_worker_ctx->now_time_sec;
         }
+#ifdef __ANDROID__
+        gnb_android_worker_sleep_ms(gnb_node_worker, 150);
+#else
         GNB_SLEEP_MILLISECOND(150);
+#endif
     } while(gnb_node_worker->thread_worker_flag);
     gnb_node_worker->thread_worker_run_flag = 0;
     return NULL;
@@ -654,10 +658,15 @@ static int stop(gnb_worker_t *gnb_worker) {
 }
 
 static int notify(gnb_worker_t *gnb_worker) {
+#ifdef __ANDROID__
+    gnb_android_worker_wake(gnb_worker);
+    return 0;
+#else
     int ret;
     node_worker_ctx_t *node_worker_ctx = gnb_worker->ctx;
     ret = pthread_kill(node_worker_ctx->thread_worker,SIGALRM);
     return 0;
+#endif
 }
 
 gnb_worker_t gnb_node_worker_mod = {

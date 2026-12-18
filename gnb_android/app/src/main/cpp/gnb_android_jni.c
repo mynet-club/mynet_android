@@ -6,12 +6,14 @@
 #include <getopt.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <jni.h>
@@ -105,7 +107,37 @@ static jmethodID g_protect_mid = NULL;
 static pthread_mutex_t g_state_lock = PTHREAD_MUTEX_INITIALIZER;
 static gnb_core_t *g_gnb_core = NULL;
 static pthread_t g_loop_thread;
-static volatile int g_running = 0;
+static int g_loop_started = 0;
+static _Atomic int g_running = 0;
+static pthread_cond_t g_loop_wake;
+static pthread_once_t g_loop_wake_once = PTHREAD_ONCE_INIT;
+
+static void init_loop_wake_cond(void) {
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&g_loop_wake, &attr);
+    pthread_condattr_destroy(&attr);
+}
+
+static int64_t monotonic_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+// Ownership transfers from ParcelFileDescriptor.detachFd() only during nativeStop.
+// close_tun runs synchronously after all packet workers have quiesced.
+static _Thread_local int stopping_fd = -1;
+static _Thread_local int64_t stop_begin_ms = 0;
+void gnb_android_release_stopping_fd(void) {
+    if (stopping_fd >= 0) {
+        close(stopping_fd);
+        stopping_fd = -1;
+        int64_t elapsed = stop_begin_ms > 0 ? (monotonic_now_ms() - stop_begin_ms) : 0;
+        LOGI("TUN released in %lldms", (long long)elapsed);
+    }
+}
 
 static void signal_alrm_handler(int signum) {
     (void)signum;
@@ -140,9 +172,11 @@ static int jni_protect_socket(int fd) {
 }
 
 static void *android_primary_loop(void *arg) {
+    pthread_setname_np(pthread_self(), "gnb_loop");
     gnb_core_t *core = (gnb_core_t *)arg;
+    pthread_once(&g_loop_wake_once, init_loop_wake_cond);
     LOGI("android_primary_loop started");
-    while (g_running && NULL != core &&
+    while (atomic_load(&g_running) && NULL != core &&
            GNB_CORE_FLAG_START == core->ctl_block->core_zone->gnb_core_flag) {
         if (0 == gettimeofday(&core->now_timeval, NULL)) {
             core->now_time_sec  = (uint64_t)core->now_timeval.tv_sec;
@@ -151,7 +185,14 @@ static void *android_primary_loop(void *arg) {
             core->ctl_block->status_zone->keep_alive_ts_sec = core->now_time_sec;
         }
         gnb_log_file_open_rotate(core->log, 0);
-        sleep(1);
+        struct timespec deadline;
+        clock_gettime(CLOCK_MONOTONIC, &deadline);
+        deadline.tv_sec++;
+        pthread_mutex_lock(&g_state_lock);
+        if (atomic_load(&g_running)) {
+            pthread_cond_timedwait(&g_loop_wake, &g_state_lock, &deadline);
+        }
+        pthread_mutex_unlock(&g_state_lock);
     }
     LOGI("android_primary_loop exited");
     return NULL;
@@ -181,8 +222,10 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
         jstring jConfDir,
         jstring jRunDir,
         jint tunFd) {
+    pthread_once(&g_loop_wake_once, init_loop_wake_cond);
+    int64_t start_ms = monotonic_now_ms();
     pthread_mutex_lock(&g_state_lock);
-    if (g_running || NULL != g_gnb_core) {
+    if (atomic_load(&g_running) || NULL != g_gnb_core) {
         LOGW("nativeStart ignored: already running");
         pthread_mutex_unlock(&g_state_lock);
         return -1;
@@ -241,6 +284,7 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
 
     if (NULL == conf) {
         LOGE("gnb_argv failed");
+        gnb_android_set_tun_fd(-1);
         pthread_mutex_unlock(&g_state_lock);
         return -3;
     }
@@ -270,10 +314,11 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
     gnb_core_start(core);
 
     g_gnb_core = core;
-    g_running = 1;
+    atomic_store(&g_running, 1);
     if (0 != pthread_create(&g_loop_thread, NULL, android_primary_loop, core)) {
         LOGE("failed to start android_primary_loop thread");
-        g_running = 0;
+        atomic_store(&g_running, 0);
+        g_loop_started = 0;
         gnb_core_stop(core);
         gnb_core_release(core);
         g_gnb_core = NULL;
@@ -281,8 +326,10 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
         pthread_mutex_unlock(&g_state_lock);
         return -5;
     }
+    g_loop_started = 1;
 
-    LOGI("OpenGNB started: local_uuid=%llu proxy_enabled=%d proxy_client=%d groups=%d",
+    LOGI("OpenGNB started in %lldms: local_uuid=%llu proxy_enabled=%d proxy_client=%d groups=%d",
+         (long long)(monotonic_now_ms() - start_ms),
          (unsigned long long)core->local_node->uuid64,
          gnb_proxy_enabled(), gnb_proxy_is_client(),
          gnb_proxy_cfg_active() ? gnb_proxy_cfg_active()->group_count : 0);
@@ -291,24 +338,35 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
 }
 
 JNIEXPORT void JNICALL
-Java_club_mynet_gnb_GnbNative_nativeStop(JNIEnv *env, jclass clazz) {
+Java_club_mynet_gnb_GnbNative_nativeStop(JNIEnv *env, jclass clazz, jint fd) {
     (void)env;
     (void)clazz;
+    pthread_once(&g_loop_wake_once, init_loop_wake_cond);
+    stop_begin_ms = monotonic_now_ms();
+    stopping_fd = fd;
 
     pthread_mutex_lock(&g_state_lock);
-    if (!g_running && NULL == g_gnb_core) {
+    gnb_android_set_tun_fd(-1);
+    if (!atomic_load(&g_running) && NULL == g_gnb_core) {
+        gnb_android_release_stopping_fd();
+        stop_begin_ms = 0;
         pthread_mutex_unlock(&g_state_lock);
         return;
     }
     LOGI("Stopping OpenGNB...");
-    g_running = 0;
+    atomic_store(&g_running, 0);
     if (NULL != g_gnb_core && NULL != g_gnb_core->ctl_block && NULL != g_gnb_core->ctl_block->core_zone) {
         g_gnb_core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_STOP;
     }
+    pthread_cond_signal(&g_loop_wake);
     gnb_core_t *core = g_gnb_core;
+    int should_join = g_loop_started;
+    g_loop_started = 0;
     pthread_mutex_unlock(&g_state_lock);
 
-    pthread_join(g_loop_thread, NULL);
+    if (should_join) {
+        pthread_join(g_loop_thread, NULL);
+    }
 
     pthread_mutex_lock(&g_state_lock);
     if (NULL != core) {
@@ -316,8 +374,9 @@ Java_club_mynet_gnb_GnbNative_nativeStop(JNIEnv *env, jclass clazz) {
         gnb_core_release(core);
     }
     g_gnb_core = NULL;
-    gnb_android_set_tun_fd(-1);
-    LOGI("OpenGNB stopped cleanly");
+    gnb_android_release_stopping_fd();
+    LOGI("OpenGNB stopped cleanly in %lldms", (long long)(monotonic_now_ms() - stop_begin_ms));
+    stop_begin_ms = 0;
     pthread_mutex_unlock(&g_state_lock);
 }
 
@@ -325,7 +384,7 @@ JNIEXPORT jboolean JNICALL
 Java_club_mynet_gnb_GnbNative_nativeIsRunning(JNIEnv *env, jclass clazz) {
     (void)env;
     (void)clazz;
-    return (g_running && NULL != g_gnb_core) ? JNI_TRUE : JNI_FALSE;
+    return atomic_load(&g_running) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL

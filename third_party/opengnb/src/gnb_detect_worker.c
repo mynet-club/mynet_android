@@ -167,7 +167,23 @@ static void detect_loop(gnb_worker_t *gnb_detect_worker) {
             continue;
         }
         if ( gnb_core->conf->address_detect_interval_usec > 0 ) {
+#ifdef __ANDROID__
+            int wait_ms = (int)(gnb_core->conf->address_detect_interval_usec / 1000);
+            if (wait_ms < 50) wait_ms = 50;
+            gnb_android_worker_sleep_ms(gnb_detect_worker, wait_ms);
+            if ( 0 == gnb_detect_worker->thread_worker_flag ) {
+                return;
+            }
+#else
             GNB_SLEEP_MILLISECOND( gnb_core->conf->address_detect_interval_usec/1000 );
+#endif
+        } else {
+#ifdef __ANDROID__
+            gnb_android_worker_sleep_ms(gnb_detect_worker, 50);
+            if ( 0 == gnb_detect_worker->thread_worker_flag ) {
+                return;
+            }
+#endif
         }
         detect_node_set_address(gnb_detect_worker, node);
         if ( 0 == node->detect_addr4.s_addr ) {
@@ -188,6 +204,9 @@ static void detect_loop(gnb_worker_t *gnb_detect_worker) {
 
 static void* thread_worker_func( void *data ) {
     int ret;
+#ifdef __ANDROID__
+    pthread_setname_np(pthread_self(), "gnb_detect");
+#endif
     gnb_worker_t *gnb_detect_worker = (gnb_worker_t *)data;
     detect_worker_ctx_t *detect_worker_ctx = gnb_detect_worker->ctx;
     gnb_core_t *gnb_core = detect_worker_ctx->gnb_core;
@@ -198,15 +217,28 @@ static void* thread_worker_func( void *data ) {
     do {
         gnb_worker_sync_time(&detect_worker_ctx->now_time_sec, &detect_worker_ctx->now_time_usec);
         if ( 0==gnb_core->index_address_ring.address_list->num ) {
+#ifdef __ANDROID__
+            gnb_android_worker_sleep_ms(gnb_detect_worker, 1000);
+#else
             GNB_SLEEP_MILLISECOND(1000);
+#endif
             continue;
         }
         detect_worker_ctx->is_send_detect = 0;
         detect_loop(gnb_detect_worker);
         if ( detect_worker_ctx->is_send_detect ) {
+#ifdef __ANDROID__
+            // 移动端避免高频空转耗电：100ms 间隔即可满足端口探测，同时把后台 CPU 压至 <1%
+            gnb_android_worker_sleep_ms(gnb_detect_worker, 100);
+#else
             GNB_SLEEP_MILLISECOND(1);
+#endif
         } else {
+#ifdef __ANDROID__
+            gnb_android_worker_sleep_ms(gnb_detect_worker, 1000);
+#else
             GNB_SLEEP_MILLISECOND(1000);
+#endif
         }
     } while(gnb_detect_worker->thread_worker_flag);
     gnb_detect_worker->thread_worker_run_flag = 0;
@@ -246,6 +278,9 @@ static int stop(gnb_worker_t *gnb_worker){
 }
 
 static int notify(gnb_worker_t *gnb_worker){
+#ifdef __ANDROID__
+    gnb_android_worker_wake(gnb_worker);
+#endif
     return 0;
 }
 

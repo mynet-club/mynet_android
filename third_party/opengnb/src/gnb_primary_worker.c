@@ -64,7 +64,16 @@ void bind_socket_if(gnb_core_t *gnb_core);
 
 gnb_pf_t* gnb_find_pf_mod_by_name(const char *name);
 
+#ifdef __ANDROID__
+#include <poll.h>
+#include <sys/eventfd.h>
+#endif
+
 typedef struct _primary_worker_ctx_t {
+#ifdef __ANDROID__
+    int stop_fd;
+    int started;
+#endif
     gnb_core_t *gnb_core;
     gnb_pf_core_t  *pf_core;
 
@@ -709,10 +718,130 @@ static void* udp_loop_thread_func( void *data ) {
 
 #ifdef __UNIX_LIKE_OS__
 static void* tun_udp_loop_thread_func(void *data) {
+#ifdef __ANDROID__
+    pthread_setname_np(pthread_self(), "gnb_primary");
+#endif
     gnb_worker_t *gnb_worker = (gnb_worker_t *)data;
     primary_worker_ctx_t *primary_worker_ctx = gnb_worker->ctx;
     gnb_core_t *gnb_core = primary_worker_ctx->gnb_core;
     gnb_pf_core_t  *pf_core = primary_worker_ctx->pf_core;
+#ifdef __ANDROID__
+    const int stop_fd = primary_worker_ctx->stop_fd;
+    if ( gnb_core->conf->activate_tun && -1 == gnb_core->tun_fd ) {
+        GNB_LOG3(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "tun_fd[%d] err\n", gnb_core->tun_fd);
+        gnb_worker->thread_worker_run_flag = 0;
+        return NULL;
+    }
+
+    int max_fds = 2;
+    if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6 ) {
+        max_fds += gnb_core->conf->udp6_socket_num;
+    }
+    if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4 ) {
+        max_fds += gnb_core->conf->udp4_socket_num;
+    }
+    struct pollfd *pfds = (struct pollfd *)calloc((size_t)max_fds, sizeof(struct pollfd));
+    int *pfd_kind = (int *)calloc((size_t)max_fds, sizeof(int));
+    int *pfd_idx  = (int *)calloc((size_t)max_fds, sizeof(int));
+    if (NULL == pfds || NULL == pfd_kind || NULL == pfd_idx) {
+        free(pfds);
+        free(pfd_kind);
+        free(pfd_idx);
+        gnb_worker->thread_worker_run_flag = 0;
+        return NULL;
+    }
+
+    /* kind: 0=stop_fd, 1=tun_fd, 2=udp6, 3=udp4 */
+    nfds_t nfds = 0;
+    if (stop_fd >= 0) {
+        pfds[nfds].fd = stop_fd;
+        pfds[nfds].events = POLLIN;
+        pfd_kind[nfds] = 0;
+        pfd_idx[nfds] = 0;
+        nfds++;
+    }
+    if ( gnb_core->conf->activate_tun ) {
+        pfds[nfds].fd = gnb_core->tun_fd;
+        pfds[nfds].events = POLLIN;
+        pfd_kind[nfds] = 1;
+        pfd_idx[nfds] = 0;
+        nfds++;
+    }
+    int i;
+    if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6 ) {
+        for ( i=0; i<gnb_core->conf->udp6_socket_num; i++ ) {
+            if (gnb_core->udp_ipv6_sockets[i] >= 0) {
+                pfds[nfds].fd = gnb_core->udp_ipv6_sockets[i];
+                pfds[nfds].events = POLLIN;
+                pfd_kind[nfds] = 2;
+                pfd_idx[nfds] = i;
+                nfds++;
+            }
+        }
+    }
+    if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV4 ) {
+        for ( i=0; i<gnb_core->conf->udp4_socket_num; i++ ) {
+            if (gnb_core->udp_ipv4_sockets[i] >= 0) {
+                pfds[nfds].fd = gnb_core->udp_ipv4_sockets[i];
+                pfds[nfds].events = POLLIN;
+                pfd_kind[nfds] = 3;
+                pfd_idx[nfds] = i;
+                nfds++;
+            }
+        }
+    }
+
+    gnb_worker->thread_worker_run_flag = 1;
+    GNB_LOG1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "start %s success (poll nfds=%u)!\n", gnb_worker->name, (unsigned int)nfds);
+
+    while (gnb_worker->thread_worker_flag) {
+        int n_ready = poll(pfds, nfds, 1010);
+        if ( -1 == n_ready ) {
+            if ( EINTR == errno ) {
+                continue;
+            } else {
+                break;
+            }
+        }
+        if ( 0 == n_ready ) {
+            continue;
+        }
+        if (stop_fd >= 0 && (pfds[0].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
+            break;
+        }
+        int tun_broken = 0;
+        for (nfds_t j = 0; j < nfds; j++) {
+            short re = pfds[j].revents;
+            if (0 == re) continue;
+            if (pfd_kind[j] == 0) continue;
+            if (re & (POLLERR | POLLHUP | POLLNVAL)) {
+                if (pfd_kind[j] == 1) {
+                    tun_broken = 1;
+                    break;
+                }
+                continue;
+            }
+            if (re & POLLIN) {
+                if (pfd_kind[j] == 2) {
+                    handle_udp(gnb_core, pf_core, pfd_idx[j], AF_INET6);
+                } else if (pfd_kind[j] == 3) {
+                    handle_udp(gnb_core, pf_core, pfd_idx[j], AF_INET);
+                } else if (pfd_kind[j] == 1) {
+                    handle_tun(gnb_core, pf_core);
+                }
+            }
+        }
+        if (tun_broken) {
+            break;
+        }
+    }
+
+    free(pfds);
+    free(pfd_kind);
+    free(pfd_idx);
+    gnb_worker->thread_worker_run_flag = 0;
+    return NULL;
+#else
     int n_ready;
     struct timeval timeout;
     fd_set readfds;
@@ -726,7 +855,7 @@ static void* tun_udp_loop_thread_func(void *data) {
             exit(1);
         }
         FD_SET(gnb_core->tun_fd, &allset);
-        maxfd = gnb_core->tun_fd;
+        if (gnb_core->tun_fd > maxfd) maxfd = gnb_core->tun_fd;
     }
     int i;
     if ( gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6 ) {
@@ -751,7 +880,7 @@ static void* tun_udp_loop_thread_func(void *data) {
     static unsigned long c = 0;
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_MAIN_WORKER, "start %s success!\n", gnb_worker->name);
 
-    do {
+    while (gnb_worker->thread_worker_flag) {
         readfds = allset;
         timeout.tv_sec  = 1l;
         timeout.tv_usec = 10000l;
@@ -785,7 +914,7 @@ static void* tun_udp_loop_thread_func(void *data) {
                 handle_tun(gnb_core, pf_core);
             }
         }
-    } while (gnb_worker->thread_worker_flag);
+    }
 
     if ( (gnb_core->conf->udp_socket_type & GNB_ADDR_TYPE_IPV6) ) {
         for (i=0; i<gnb_core->conf->udp6_socket_num; i++) {
@@ -802,6 +931,7 @@ static void* tun_udp_loop_thread_func(void *data) {
     }
     gnb_worker->thread_worker_run_flag = 0;
     return NULL;
+#endif
 }
 #endif
 
@@ -862,8 +992,15 @@ static int start(gnb_worker_t *gnb_worker) {
     gnb_core_t *gnb_core = primary_worker_ctx->gnb_core;
 
 #ifdef __UNIX_LIKE_OS__
+#ifdef __ANDROID__
+    // Wake select even when stop arrives just before the worker starts waiting.
+    primary_worker_ctx->stop_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    gnb_worker->thread_worker_flag = 1;
+    primary_worker_ctx->started = pthread_create(&primary_worker_ctx->tun_udp_loop_thread, NULL, tun_udp_loop_thread_func, gnb_worker) == 0;
+#else
     pthread_create(&primary_worker_ctx->tun_udp_loop_thread, NULL, tun_udp_loop_thread_func, gnb_worker);
     pthread_detach(primary_worker_ctx->tun_udp_loop_thread);
+#endif
 #endif
 
 #ifdef _WIN32
@@ -886,6 +1023,13 @@ static int stop(gnb_worker_t *gnb_worker) {
     gnb_core_t *gnb_core = primary_worker_ctx->gnb_core;
     gnb_worker_t *primary_worker = gnb_core->primary_worker;
     primary_worker->thread_worker_flag = 0;
+#ifdef __ANDROID__
+    if (primary_worker_ctx->stop_fd >= 0) eventfd_write(primary_worker_ctx->stop_fd, 1);
+    if (primary_worker_ctx->started) pthread_join(primary_worker_ctx->tun_udp_loop_thread, NULL);
+    if (primary_worker_ctx->stop_fd >= 0) close(primary_worker_ctx->stop_fd);
+    primary_worker_ctx->stop_fd = -1;
+    primary_worker_ctx->started = 0;
+#endif
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_NODE_WORKER, "try to stop %s ...\n", gnb_worker->name);
     #ifdef _WIN32
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WAIT worker [%s] tun_loop_thread stoped...\n", primary_worker->name);

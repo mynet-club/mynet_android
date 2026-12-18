@@ -110,7 +110,11 @@ static void* thread_worker_func( void *data ) {
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_PF, "start %s success!\n", pf_worker->name);
     do{
         handle_queue(gnb_core, pf_worker);
+#ifdef __ANDROID__
+        gnb_android_worker_sleep_ms(pf_worker, 100);
+#else
         GNB_SLEEP_MILLISECOND(100);
+#endif
     } while(pf_worker->thread_worker_flag);
     pf_worker->thread_worker_run_flag = 0;
     return NULL;
@@ -205,10 +209,15 @@ static int stop(gnb_worker_t *gnb_worker) {
 }
 
 static int notify(gnb_worker_t *gnb_worker){
+#ifdef __ANDROID__
+    gnb_android_worker_wake(gnb_worker);
+    return 0;
+#else
     int ret;
     pf_worker_ctx_t *pf_worker_ctx =  (pf_worker_ctx_t *)gnb_worker->ctx;
     ret = pthread_kill(pf_worker_ctx->thread_worker,SIGALRM);
     return 0;
+#endif
 }
 
 gnb_worker_t gnb_pf_worker_mod = {

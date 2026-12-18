@@ -27,30 +27,49 @@ object SplitRoutingHelper {
     )
 
     private val bgRefreshExec = Executors.newSingleThreadExecutor()
+    private const val REGION_CACHE_TTL_MS = 60_000L
+
+    @Volatile private var cachedRegion: String = ""
+    @Volatile private var cachedRegionAtMs: Long = 0L
+
+    private val cidrCacheLock = Any()
+    private var cachedCidrKey: String = ""
+    private var cachedCidrs: List<Pair<InetAddress, Int>> = emptyList()
 
     /**
-     * 自动判断当前手机所处区域：
+     * 自动判断当前手机所处区域（带 60s 内存缓存，避免 UI 定时刷新高频查询 TelephonyManager）：
      * - 在中国大陆 -> "domestic"（智能分流时排除 chinaip.txt）
      * - 在海外 -> "international"（智能分流时排除 interip.txt）
      */
     fun detectRegion(context: Context): String {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val prev = cachedRegion
+        if (prev.isNotEmpty() && (now - cachedRegionAtMs) < REGION_CACHE_TTL_MS) {
+            return prev
+        }
         val tm = runCatching {
             context.applicationContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
         }.getOrNull()
 
-        val netIso = tm?.networkCountryIso?.trim()?.lowercase().orEmpty()
-        if (netIso == "cn") return "domestic"
-        if (netIso.length == 2 && netIso != "cn") return "international"
+        val result = run {
+            val netIso = tm?.networkCountryIso?.trim()?.lowercase().orEmpty()
+            if (netIso == "cn") return@run "domestic"
+            if (netIso.length == 2 && netIso != "cn") return@run "international"
 
-        val simIso = tm?.simCountryIso?.trim()?.lowercase().orEmpty()
-        if (simIso == "cn") return "domestic"
+            val simIso = tm?.simCountryIso?.trim()?.lowercase().orEmpty()
+            if (simIso == "cn") return@run "domestic"
 
-        val tz = TimeZone.getDefault().id
-        return if (tz in CHINA_TIMEZONES) "domestic" else "international"
+            val tz = TimeZone.getDefault().id
+            if (tz in CHINA_TIMEZONES) "domestic" else "international"
+        }
+        cachedRegion = result
+        cachedRegionAtMs = now
+        return result
     }
 
     /**
-     * 加载需要排除的地区 IP 段（优先读本地缓存，缺失时读 APK 内置 assets 兜底，并按 24h 周期后台刷新）。
+     * 加载需要排除的地区 IP 段（带内存缓存，避免每次重连重复解析 8000+ 行与排序；
+     * 优先读本地缓存，缺失时读 APK 内置 assets 兜底，并按 24h 周期后台刷新）。
      */
     fun loadBypassCidrs(context: Context, region: String): List<Pair<InetAddress, Int>> {
         val fileName = if (region == "international") "interip.txt" else "chinaip.txt"
@@ -59,21 +78,38 @@ object SplitRoutingHelper {
 
         scheduleBackgroundRefreshIfStale(cacheFile, fileName)
 
-        if (cacheFile.isFile && cacheFile.length() > 1024) {
-            val cached = runCatching { cacheFile.bufferedReader().use { parseCidrStream(it.readLines()) } }
-                .getOrNull()
-            if (!cached.isNullOrEmpty()) {
-                return cached
+        val fileKey = if (cacheFile.isFile && cacheFile.length() > 1024) {
+            "file:$fileName:${cacheFile.lastModified()}:${cacheFile.length()}"
+        } else {
+            "asset:$fileName"
+        }
+        synchronized(cidrCacheLock) {
+            if (fileKey == cachedCidrKey && cachedCidrs.isNotEmpty()) {
+                return cachedCidrs
             }
         }
 
-        return runCatching {
+        val parsed = if (cacheFile.isFile && cacheFile.length() > 1024) {
+            runCatching { cacheFile.bufferedReader().use { parseCidrStream(it.readLines()) } }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+        } else null
+
+        val result = parsed ?: runCatching {
             context.applicationContext.assets.open(fileName).bufferedReader().use {
                 parseCidrStream(it.readLines())
             }
         }.onFailure {
             Log.e(TAG, "Failed to load asset $fileName: ${it.message}")
         }.getOrDefault(emptyList())
+
+        if (result.isNotEmpty()) {
+            synchronized(cidrCacheLock) {
+                cachedCidrKey = fileKey
+                cachedCidrs = result
+            }
+        }
+        return result
     }
 
     private fun scheduleBackgroundRefreshIfStale(cacheFile: File, fileName: String) {

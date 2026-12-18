@@ -7,6 +7,7 @@
  */
 
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,29 +35,31 @@
 
 typedef int (*gnb_android_protect_fn)(int fd);
 
-static volatile int g_android_tun_fd = -1;
+static int g_android_tun_fd = -1;
+static pthread_mutex_t dns_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t tunnel_generation;
+extern void gnb_android_release_stopping_fd(void);
 static gnb_android_protect_fn g_protect_cb = NULL;
 
 extern int mynet_dns_should_proxy(const char *qname);
 extern int mynet_dns_query_domestic(const unsigned char *req, int req_len, unsigned char *resp, int resp_cap);
 
-static volatile int g_smart_dns_enabled = 0;
-static volatile uint32_t g_virtual_dns_nbo = 0;
-static volatile uint32_t g_overseas_dns_nbo = 0;
-static volatile int g_dom_dns_inflight = 0;
+static _Atomic int g_smart_dns_enabled = 0;
+static _Atomic uint32_t g_virtual_dns_nbo = 0;
+static _Atomic uint32_t g_overseas_dns_nbo = 0;
 
 void gnb_android_set_smart_dns(int enabled, const char *overseas_dns_ip) {
     struct in_addr vaddr, oaddr;
     inet_aton("198.18.0.53", &vaddr);
-    g_virtual_dns_nbo = vaddr.s_addr;
+    atomic_store(&g_virtual_dns_nbo, (uint32_t)vaddr.s_addr);
     if (overseas_dns_ip && inet_aton(overseas_dns_ip, &oaddr)) {
-        g_overseas_dns_nbo = oaddr.s_addr;
+        atomic_store(&g_overseas_dns_nbo, (uint32_t)oaddr.s_addr);
     } else {
         inet_aton("1.1.1.1", &oaddr);
-        g_overseas_dns_nbo = oaddr.s_addr;
+        atomic_store(&g_overseas_dns_nbo, (uint32_t)oaddr.s_addr);
     }
-    g_smart_dns_enabled = enabled ? 1 : 0;
-    GNB_DRV_LOGI("smart_dns=%d virtual=198.18.0.53 overseas=%s", g_smart_dns_enabled,
+    atomic_store(&g_smart_dns_enabled, enabled ? 1 : 0);
+    GNB_DRV_LOGI("smart_dns=%d virtual=198.18.0.53 overseas=%s", enabled ? 1 : 0,
                  (overseas_dns_ip && *overseas_dns_ip) ? overseas_dns_ip : "1.1.1.1");
 }
 
@@ -108,8 +111,17 @@ static int parse_dns_qname(const uint8_t *dns, size_t dns_len, char *out, size_t
     return w > 0 ? 1 : 0;
 }
 
+/*
+ * 有界国内 DNS 线程池：
+ * 替代每次 DNS 请求 pthread_create + malloc，消除高频线程创建销毁开销，
+ * 并通过 tunnel_generation 隔离旧隧道请求，防止快速重连时响应污染或 FD 复用错写。
+ */
+#define DOM_DNS_WORKERS   4
+#define DOM_DNS_QUEUE_CAP 32
+
 typedef struct {
     int tun_fd;
+    uint64_t generation;
     uint32_t client_ip_nbo;
     uint16_t client_port_nbo;
     uint32_t virtual_dns_nbo;
@@ -117,40 +129,94 @@ typedef struct {
     uint8_t req[1500];
 } dom_dns_task_t;
 
-static void *domestic_dns_worker(void *arg) {
-    dom_dns_task_t *t = (dom_dns_task_t *)arg;
+static dom_dns_task_t g_dom_dns_queue[DOM_DNS_QUEUE_CAP];
+static int g_dom_dns_head = 0;
+static int g_dom_dns_tail = 0;
+static int g_dom_dns_count = 0;
+static int g_dom_dns_pool_started = 0;
+static pthread_cond_t g_dom_dns_cond = PTHREAD_COND_INITIALIZER;
+
+static void *domestic_dns_pool_worker(void *arg) {
+    (void)arg;
+#if defined(__ANDROID__)
+    pthread_setname_np(pthread_self(), "gnb_dom_dns");
+#endif
+    dom_dns_task_t task;
     uint8_t pkt[2048];
     uint8_t *dns_out = pkt + sizeof(struct iphdr) + sizeof(struct udphdr);
     int cap = (int)(sizeof(pkt) - sizeof(struct iphdr) - sizeof(struct udphdr));
-    int rlen = mynet_dns_query_domestic(t->req, t->req_len, dns_out, cap);
-    if (rlen > 0 && t->tun_fd >= 0 && t->tun_fd == g_android_tun_fd) {
-        size_t total = sizeof(struct iphdr) + sizeof(struct udphdr) + (size_t)rlen;
-        struct iphdr *ip = (struct iphdr *)pkt;
-        memset(ip, 0, sizeof(struct iphdr));
-        ip->version = 4;
-        ip->ihl = 5;
-        ip->ttl = 64;
-        ip->protocol = IPPROTO_UDP;
-        ip->tot_len = htons((uint16_t)total);
-        ip->saddr = t->virtual_dns_nbo;
-        ip->daddr = t->client_ip_nbo;
 
-        struct udphdr *udp = (struct udphdr *)(pkt + sizeof(struct iphdr));
-        udp->source = htons(53);
-        udp->dest = t->client_port_nbo;
-        udp->len = htons((uint16_t)(sizeof(struct udphdr) + (size_t)rlen));
-        udp->check = 0;
+    for (;;) {
+        pthread_mutex_lock(&dns_lock);
+        while (g_dom_dns_count == 0) {
+            pthread_cond_wait(&g_dom_dns_cond, &dns_lock);
+        }
+        task = g_dom_dns_queue[g_dom_dns_head];
+        g_dom_dns_head = (g_dom_dns_head + 1) % DOM_DNS_QUEUE_CAP;
+        g_dom_dns_count--;
+        int stale = (task.generation != tunnel_generation || task.tun_fd != g_android_tun_fd || task.tun_fd < 0);
+        pthread_mutex_unlock(&dns_lock);
 
-        fix_ipv4_udp_checksums(pkt, total);
-        (void)write(t->tun_fd, pkt, total);
+        if (stale) {
+            continue;
+        }
+
+        int rlen = mynet_dns_query_domestic(task.req, task.req_len, dns_out, cap);
+        if (rlen > 0) {
+            size_t total = sizeof(struct iphdr) + sizeof(struct udphdr) + (size_t)rlen;
+            struct iphdr *ip = (struct iphdr *)pkt;
+            memset(ip, 0, sizeof(struct iphdr));
+            ip->version = 4;
+            ip->ihl = 5;
+            ip->ttl = 64;
+            ip->protocol = IPPROTO_UDP;
+            ip->tot_len = htons((uint16_t)total);
+            ip->saddr = task.virtual_dns_nbo;
+            ip->daddr = task.client_ip_nbo;
+
+            struct udphdr *udp = (struct udphdr *)(pkt + sizeof(struct iphdr));
+            udp->source = htons(53);
+            udp->dest = task.client_port_nbo;
+            udp->len = htons((uint16_t)(sizeof(struct udphdr) + (size_t)rlen));
+            udp->check = 0;
+
+            fix_ipv4_udp_checksums(pkt, total);
+            // 写回前在锁内校验 generation 与 tun_fd，防止断开后 FD 复用误写
+            pthread_mutex_lock(&dns_lock);
+            if (task.generation == tunnel_generation && task.tun_fd == g_android_tun_fd && task.tun_fd >= 0) {
+                (void)write(task.tun_fd, pkt, total);
+            }
+            pthread_mutex_unlock(&dns_lock);
+        }
     }
-    __sync_fetch_and_sub(&g_dom_dns_inflight, 1);
-    free(t);
     return NULL;
 }
 
+static void ensure_dom_dns_pool_locked(void) {
+    if (g_dom_dns_pool_started) return;
+    int created = 0;
+    for (int i = 0; i < DOM_DNS_WORKERS; i++) {
+        pthread_t tid;
+        if (pthread_create(&tid, NULL, domestic_dns_pool_worker, NULL) == 0) {
+            pthread_detach(tid);
+            created++;
+        }
+    }
+    if (created > 0) {
+        g_dom_dns_pool_started = 1;
+        GNB_DRV_LOGI("domestic DNS worker pool started (%d threads)", created);
+    }
+}
+
 void gnb_android_set_tun_fd(int tun_fd) {
+    pthread_mutex_lock(&dns_lock);
+    ++tunnel_generation;
     g_android_tun_fd = tun_fd;
+    // 清空旧代未执行的排队请求，防止重连后处理过期 DNS
+    g_dom_dns_head = 0;
+    g_dom_dns_tail = 0;
+    g_dom_dns_count = 0;
+    pthread_mutex_unlock(&dns_lock);
 }
 
 void gnb_android_set_protect_callback(gnb_android_protect_fn cb) {
@@ -217,9 +283,11 @@ static int read_tun_android(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
     }
     for (;;) {
         rlen = read(gnb_core->tun_fd, buf, buf_size);
-        if (rlen <= 0 || !g_smart_dns_enabled || (size_t)rlen < sizeof(struct iphdr) + sizeof(struct udphdr) + 12) {
+        if (rlen <= 0 || !atomic_load(&g_smart_dns_enabled) || (size_t)rlen < sizeof(struct iphdr) + sizeof(struct udphdr) + 12) {
             return (int)rlen;
         }
+        uint32_t vdns_nbo = atomic_load(&g_virtual_dns_nbo);
+        uint32_t odns_nbo = atomic_load(&g_overseas_dns_nbo);
         uint8_t *pkt = (uint8_t *)buf;
         struct iphdr *ip = (struct iphdr *)pkt;
         if (ip->version != 4 || ip->protocol != IPPROTO_UDP) {
@@ -229,7 +297,7 @@ static int read_tun_android(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
         if (ihl < sizeof(struct iphdr) || (size_t)rlen < ihl + sizeof(struct udphdr) + 12) {
             return (int)rlen;
         }
-        if (ip->daddr != g_virtual_dns_nbo) {
+        if (ip->daddr != vdns_nbo) {
             return (int)rlen;
         }
         struct udphdr *udp = (struct udphdr *)(pkt + ihl);
@@ -241,39 +309,44 @@ static int read_tun_android(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
         char qname[256];
         if (!parse_dns_qname(dns, dns_len, qname, sizeof(qname))) {
             /* Fallback: rewrite to overseas DNS */
-            ip->daddr = g_overseas_dns_nbo;
+            ip->daddr = odns_nbo;
             fix_ipv4_udp_checksums(pkt, (size_t)rlen);
             return (int)rlen;
         }
         if (mynet_dns_should_proxy(qname)) {
             /* Proxy domain: rewrite dst -> overseas clean DNS and send into GNB tunnel */
             GNB_DRV_LOGD("smart_dns PROXY qname=%s -> overseas", qname);
-            ip->daddr = g_overseas_dns_nbo;
+            ip->daddr = odns_nbo;
             fix_ipv4_udp_checksums(pkt, (size_t)rlen);
             return (int)rlen;
         }
         GNB_DRV_LOGD("smart_dns DIRECT qname=%s -> 223.5.5.5", qname);
-        /* Domestic domain: resolve directly via 223.5.5.5 in detached worker */
-        if (dns_len <= 1500 && __sync_fetch_and_add(&g_dom_dns_inflight, 1) < 16) {
-            dom_dns_task_t *task = (dom_dns_task_t *)malloc(sizeof(dom_dns_task_t));
-            if (task) {
-                task->tun_fd = gnb_core->tun_fd;
-                task->client_ip_nbo = ip->saddr;
-                task->client_port_nbo = udp->source;
-                task->virtual_dns_nbo = g_virtual_dns_nbo;
-                task->req_len = (int)dns_len;
-                memcpy(task->req, dns, dns_len);
-                pthread_t tid;
-                if (pthread_create(&tid, NULL, domestic_dns_worker, task) == 0) {
-                    pthread_detach(tid);
-                    continue;
-                }
-                free(task);
+        /* Domestic domain: enqueue into bounded worker pool (backpressure -> overseas fallback) */
+        int queued = 0;
+        if (dns_len <= 1500) {
+            pthread_mutex_lock(&dns_lock);
+            ensure_dom_dns_pool_locked();
+            if (g_dom_dns_pool_started && g_android_tun_fd == gnb_core->tun_fd && g_dom_dns_count < DOM_DNS_QUEUE_CAP) {
+                dom_dns_task_t *slot = &g_dom_dns_queue[g_dom_dns_tail];
+                slot->generation = tunnel_generation;
+                slot->tun_fd = gnb_core->tun_fd;
+                slot->client_ip_nbo = ip->saddr;
+                slot->client_port_nbo = udp->source;
+                slot->virtual_dns_nbo = vdns_nbo;
+                slot->req_len = (int)dns_len;
+                memcpy(slot->req, dns, dns_len);
+                g_dom_dns_tail = (g_dom_dns_tail + 1) % DOM_DNS_QUEUE_CAP;
+                g_dom_dns_count++;
+                pthread_cond_signal(&g_dom_dns_cond);
+                queued = 1;
             }
+            pthread_mutex_unlock(&dns_lock);
         }
-        __sync_fetch_and_sub(&g_dom_dns_inflight, 1);
-        /* Fallback if worker cap reached */
-        ip->daddr = g_overseas_dns_nbo;
+        if (queued) {
+            continue;
+        }
+        /* Fallback if worker queue is saturated */
+        ip->daddr = odns_nbo;
         fix_ipv4_udp_checksums(pkt, (size_t)rlen);
         return (int)rlen;
     }
@@ -284,16 +357,17 @@ static int write_tun_android(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
     if (gnb_core->tun_fd < 0) {
         return -1;
     }
-    if (g_smart_dns_enabled && buf_size >= sizeof(struct iphdr) + sizeof(struct udphdr) && buf_size <= 2048) {
+    if (atomic_load(&g_smart_dns_enabled) && buf_size >= sizeof(struct iphdr) + sizeof(struct udphdr) && buf_size <= 2048) {
+        uint32_t odns_nbo = atomic_load(&g_overseas_dns_nbo);
         const struct iphdr *ip = (const struct iphdr *)buf;
-        if (ip->version == 4 && ip->protocol == IPPROTO_UDP && ip->saddr == g_overseas_dns_nbo) {
+        if (ip->version == 4 && ip->protocol == IPPROTO_UDP && ip->saddr == odns_nbo) {
             size_t ihl = (size_t)ip->ihl * 4;
             if (ihl >= sizeof(struct iphdr) && buf_size >= ihl + sizeof(struct udphdr)) {
                 const struct udphdr *udp = (const struct udphdr *)((const uint8_t *)buf + ihl);
                 if (udp->source == htons(53)) {
                     uint8_t tmp[2048];
                     memcpy(tmp, buf, buf_size);
-                    ((struct iphdr *)tmp)->saddr = g_virtual_dns_nbo;
+                    ((struct iphdr *)tmp)->saddr = atomic_load(&g_virtual_dns_nbo);
                     fix_ipv4_udp_checksums(tmp, buf_size);
                     GNB_DRV_LOGD("smart_dns REPLY from overseas -> 198.18.0.53 len=%zu", buf_size);
                     wlen = write(gnb_core->tun_fd, tmp, buf_size);
@@ -306,11 +380,8 @@ static int write_tun_android(gnb_core_t *gnb_core, void *buf, size_t buf_size) {
     return (int)wlen;
 }
 
-/*
- * Do NOT close tun_fd here: Kotlin VpnService owns the ParcelFileDescriptor
- * and closes it cleanly after nativeStop() returns.
- */
 static int close_tun_android(gnb_core_t *gnb_core) {
+    gnb_android_release_stopping_fd();
     GNB_DRV_LOGI("close_tun_android detached tun_fd=%d", gnb_core->tun_fd);
     gnb_core->tun_fd = -1;
     return 0;

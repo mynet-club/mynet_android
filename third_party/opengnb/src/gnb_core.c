@@ -429,10 +429,23 @@ gnb_core_t* gnb_core_index_service_create(gnb_conf_t *conf) {
     return gnb_core;
 }
 
+static void release_worker_sync(gnb_worker_t *w) {
+#ifdef __ANDROID__
+    if (NULL != w && w->wake_initialized) {
+        pthread_cond_destroy(&w->wake_cond);
+        pthread_mutex_destroy(&w->wake_lock);
+        w->wake_initialized = 0;
+    }
+#else
+    (void)w;
+#endif
+}
+
 void gnb_core_release(gnb_core_t *gnb_core) {
     int i;
     gnb_heap_t *heap = gnb_core->heap;
     gnb_core->primary_worker->release(gnb_core->primary_worker);
+    release_worker_sync(gnb_core->primary_worker);
     if ( gnb_core->conf->public_index_service ) {
         goto PUBLIC_INDEX_RELEASE;
     }
@@ -440,24 +453,30 @@ void gnb_core_release(gnb_core_t *gnb_core) {
         for ( i=0; i<gnb_core->pf_worker_ring->size; i++ ) {
             //在释放 pf_worker_ring 同时时也包括了释放其中的 pf_core
             gnb_core->pf_worker_ring->worker[i]->release(gnb_core->pf_worker_ring->worker[i]);
+            release_worker_sync(gnb_core->pf_worker_ring->worker[i]);
         }
         gnb_core->drv->release_tun(gnb_core);
     }
     if ( gnb_core->conf->activate_index_worker ) {
         gnb_core->index_worker->release(gnb_core->index_worker);
+        release_worker_sync(gnb_core->index_worker);
     }
     if ( gnb_core->conf->activate_detect_worker ) {
         gnb_core->detect_worker->release(gnb_core->detect_worker);
+        release_worker_sync(gnb_core->detect_worker);
     }
     if ( gnb_core->conf->activate_index_service_worker ) {
         gnb_core->index_service_worker->release(gnb_core->index_service_worker);
+        release_worker_sync(gnb_core->index_service_worker);
     }
     if ( gnb_core->conf->activate_node_worker ) {
         gnb_core->node_worker->release(gnb_core->node_worker);
+        release_worker_sync(gnb_core->node_worker);
     }
 PUBLIC_INDEX_RELEASE:
     if ( gnb_core->conf->activate_index_service_worker ) {
         gnb_core->index_service_worker->release(gnb_core->index_service_worker);
+        release_worker_sync(gnb_core->index_service_worker);
     }
 	
     gnb_heap_release(gnb_core->heap_lru32);
@@ -537,13 +556,53 @@ void gnb_core_stop(gnb_core_t *gnb_core) {
 #endif
 
 	if ( gnb_core->conf->activate_tun ) {
+#ifdef __ANDROID__
+		for ( i=0; i<gnb_core->pf_worker_ring->size; i++ ) {
+			gnb_core->pf_worker_ring->worker[i]->stop(gnb_core->pf_worker_ring->worker[i]);
+			gnb_android_worker_wake(gnb_core->pf_worker_ring->worker[i]);
+		}
+		for ( i=0; i<gnb_core->pf_worker_ring->size; i++ ) {
+			gnb_worker_wait_worker_stoped(gnb_core, gnb_core->pf_worker_ring->worker[i]);
+		}
+#else
 		for ( i=0; i<gnb_core->pf_worker_ring->size; i++ ) {
 			gnb_core->pf_worker_ring->worker[i]->stop(gnb_core->pf_worker_ring->worker[i]);
 			gnb_worker_wait_worker_stoped(gnb_core, gnb_core->pf_worker_ring->worker[i]);
 		}
+#endif
 		gnb_core->drv->close_tun(gnb_core);
 		GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE,"if[%s] closeed\n", gnb_core->ifname);
 	}
+#ifdef __ANDROID__
+	if ( gnb_core->conf->activate_index_worker ) {
+		gnb_core->index_worker->stop(gnb_core->index_worker);
+		gnb_android_worker_wake(gnb_core->index_worker);
+	}
+	if ( gnb_core->conf->activate_detect_worker ) {
+		gnb_core->detect_worker->stop(gnb_core->detect_worker);
+		gnb_android_worker_wake(gnb_core->detect_worker);
+	}
+	if ( gnb_core->conf->activate_index_service_worker ) {
+		gnb_core->index_service_worker->stop(gnb_core->index_service_worker);
+		gnb_android_worker_wake(gnb_core->index_service_worker);
+	}
+	if ( gnb_core->conf->activate_node_worker ) {
+		gnb_core->node_worker->stop(gnb_core->node_worker);
+		gnb_android_worker_wake(gnb_core->node_worker);
+	}
+	if ( gnb_core->conf->activate_index_worker ) {
+		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->index_worker);
+	}
+	if ( gnb_core->conf->activate_detect_worker ) {
+		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->detect_worker);
+	}
+	if ( gnb_core->conf->activate_index_service_worker ) {
+		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->index_service_worker);
+	}
+	if ( gnb_core->conf->activate_node_worker ) {
+		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->node_worker);
+	}
+#else
 	if ( gnb_core->conf->activate_index_worker ) {
 		gnb_core->index_worker->stop(gnb_core->index_worker);
 		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->index_worker);
@@ -560,6 +619,7 @@ void gnb_core_stop(gnb_core_t *gnb_core) {
 		gnb_core->node_worker->stop(gnb_core->node_worker);
 		gnb_worker_wait_worker_stoped(gnb_core, gnb_core->node_worker);
 	}
+#endif
 
 	if ( GNB_CORE_FLAG_RESTART == gnb_core->ctl_block->core_zone->gnb_core_flag ) {
 		goto finish;

@@ -62,6 +62,11 @@ class MainActivity : AppCompatActivity() {
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private val bgExec = Executors.newFixedThreadPool(4)
+    private val refreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var lastBtnBgState: String = ""
+    private val btnBgGreen by lazy { roundBg("#16A34A", 14) }
+    private val btnBgRed by lazy { roundBg("#DC2626", 14) }
+    private val btnBgGray by lazy { roundBg("#64748B", 14) }
 
     private var selectedMode: GnbRouteMode = GnbRouteMode.RULE
     private var activeTab = 0          // 0=连接, 1=节点, 2=设置
@@ -76,6 +81,7 @@ class MainActivity : AppCompatActivity() {
     private var lastRxBytes: Long = -1L
     private var lastTxBytes: Long = -1L
     private var lastSampleMs: Long = 0L
+    private var checkingConfig = false
     private var lastConnectedBundleRev: Long = 0L
 
     // Branded Title Area views
@@ -173,6 +179,7 @@ class MainActivity : AppCompatActivity() {
             sendVpnAction(GnbVpnService.ACTION_START)
         } else {
             toast("已取消 VPN 授权")
+            refreshUi()
         }
     }
 
@@ -191,7 +198,11 @@ class MainActivity : AppCompatActivity() {
     private val refreshRunnable = object : Runnable {
         override fun run() {
             refreshUi()
-            uiHandler.postDelayed(this, 1000)
+            val active = GnbNative.nativeIsRunning() ||
+                GnbVpnService.isReconnecting ||
+                GnbVpnService.pendingAction.isNotEmpty() ||
+                checkingConfig
+            uiHandler.postDelayed(this, if (active) 1000L else 3000L)
         }
     }
 
@@ -364,12 +375,22 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        GnbVpnService.isUiForeground = true
+        uiHandler.removeCallbacks(refreshRunnable)
         uiHandler.post(refreshRunnable)
     }
 
     override fun onPause() {
         super.onPause()
+        GnbVpnService.isUiForeground = false
         uiHandler.removeCallbacks(refreshRunnable)
+    }
+
+    override fun onDestroy() {
+        GnbVpnService.isUiForeground = false
+        uiHandler.removeCallbacksAndMessages(null)
+        bgExec.shutdownNow()
+        super.onDestroy()
     }
 
     private fun switchTab(idx: Int) {
@@ -677,16 +698,33 @@ class MainActivity : AppCompatActivity() {
                 bottomMargin = dp(12)
             }
             setOnClickListener {
-                if (GnbNative.nativeIsRunning()) {
+                if (GnbVpnService.pendingAction.isNotEmpty()) return@setOnClickListener
+                if (GnbNative.nativeIsRunning() || GnbVpnService.isReconnecting) {
                     sendVpnAction(GnbVpnService.ACTION_STOP)
                 } else {
-                    val effConf = GnbVpnService.resolveEffectiveConfDir(this@MainActivity)
-                    if (!File(effConf, "node.conf").isFile) {
-                        toast("请先绑定设备后再连接")
-                        openDeviceSwitcherDialog()
-                        return@setOnClickListener
+                    checkingConfig = true
+                    showPendingAction(GnbVpnService.ACTION_START)
+                    bgExec.execute {
+                        val hasConfig = runCatching {
+                            val dir = GnbVpnService.resolveEffectiveConfDir(applicationContext)
+                            File(dir, "node.conf").isFile
+                        }.getOrNull()
+                        uiHandler.post {
+                            checkingConfig = false
+                            if (isFinishing || isDestroyed) return@post
+                            if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) ||
+                                GnbVpnService.pendingAction.isNotEmpty() || GnbNative.nativeIsRunning()
+                            ) return@post
+                            when (hasConfig) {
+                                true -> requestAndStartVpn()
+                                false -> {
+                                    toast("请先绑定设备后再连接")
+                                    openDeviceSwitcherDialog()
+                                }
+                                null -> toast("无法读取连接配置，请重试")
+                            }
+                        }
                     }
-                    requestAndStartVpn()
                 }
             }
         }
@@ -2911,13 +2949,32 @@ class MainActivity : AppCompatActivity() {
 
     // ── VPN Control & Live UI Refresh ───────────────────────────
 
-    private fun requestAndStartVpn() {
+    private fun showPendingAction(action: String) {
+        val label = when (action) {
+            GnbVpnService.ACTION_STOP -> "正在断开"
+            GnbVpnService.ACTION_RECONNECT -> "正在重连"
+            else -> "正在连接"
+        }
+        connectToggleBtn.isEnabled = false
+        connectToggleBtn.text = "$label…"
+        if (lastBtnBgState != "PENDING") {
+            connectToggleBtn.background = btnBgGray
+            lastBtnBgState = "PENDING"
+        }
+        connectBadgeView.text = "● $label"
+        connectBadgeView.setTextColor(Color.parseColor("#D97706"))
+    }
+
+    private fun requestAndStartVpn() = try {
         val prepareIntent = VpnService.prepare(this)
         if (prepareIntent != null) {
             vpnPermissionLauncher.launch(prepareIntent)
         } else {
             sendVpnAction(GnbVpnService.ACTION_START)
         }
+    } catch (e: Exception) {
+        toast("无法申请 VPN 授权，请检查系统设置")
+        refreshUi()
     }
 
     private fun sendVpnAction(action: String) {
@@ -2926,18 +2983,38 @@ class MainActivity : AppCompatActivity() {
         if (action == GnbVpnService.ACTION_START || action == GnbVpnService.ACTION_RECONNECT) {
             intent.putExtra(GnbVpnService.EXTRA_MODE, selectedMode.wireValue)
         }
-        if ((action == GnbVpnService.ACTION_START || action == GnbVpnService.ACTION_RECONNECT) &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-        ) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
+        if (::connectToggleBtn.isInitialized) showPendingAction(action)
+        try {
+            val service = if (action != GnbVpnService.ACTION_STOP && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            checkNotNull(service)
+        } catch (e: Exception) {
+            android.util.Log.e("GnbVpn", "dispatch failed: ${e.javaClass.simpleName}")
+            toast("VPN 服务请求失败，请重试")
+            refreshUi()
+            return
         }
         if (action == GnbVpnService.ACTION_START || action == GnbVpnService.ACTION_RECONNECT) {
-            lastConnectedBundleRev = MynetAgentNative.getState().bundleRevision
+            lastConnectedBundleRev = 0L
         }
-        uiHandler.postDelayed({ refreshUi() }, 400)
+        uiHandler.postDelayed({ refreshUi() }, 150)
+        uiHandler.postDelayed({ refreshUi() }, 500)
     }
+
+    private data class UiSnapshot(
+        val running: Boolean,
+        val reconnecting: Boolean,
+        val rawStatus: String,
+        val st: AgentState,
+        val effConf: File,
+        val hasConf: Boolean,
+        val rawPeersJson: String,
+        val peersArr: JSONArray?,
+        val region: String
+    )
 
     // 账号面板：已登录 = 只展示账号 + 退出；未登录 = 展示登录表单。
     // 之前不管登录与否都把表单摆在最上面，刷新后看起来像"登录态丢了"。
@@ -2951,13 +3028,55 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshUi() {
-        val running = GnbNative.nativeIsRunning()
-        val reconnecting = GnbVpnService.isReconnecting
-        val statusFile = GnbVpnService.getStatusFile(this)
-        val rawStatus = if (statusFile.isFile) statusFile.readText().trim() else "STOPPED"
-        val st = MynetAgentNative.getState()
-        val effConf = GnbVpnService.resolveEffectiveConfDir(this)
-        val hasConf = File(effConf, "node.conf").isFile
+        if (isFinishing || isDestroyed || bgExec.isShutdown) return
+        if (!refreshInFlight.compareAndSet(false, true)) return
+        val appCtx = applicationContext
+        try {
+            bgExec.execute {
+                val snap = try {
+                    val running = GnbNative.nativeIsRunning()
+                    val reconnecting = GnbVpnService.isReconnecting
+                    val memStatus = GnbVpnService.lastStatusSummary
+                    val rawStatus = if (memStatus.isNotBlank()) {
+                        memStatus
+                    } else {
+                        val statusFile = GnbVpnService.getStatusFile(appCtx)
+                        if (statusFile.isFile) statusFile.readText().trim() else "STOPPED"
+                    }
+                    val st = MynetAgentNative.getState()
+                    val effConf = GnbVpnService.resolveEffectiveConfDir(appCtx, st)
+                    val hasConf = File(effConf, "node.conf").isFile
+                    val rawPeersJson = if (running) {
+                        runCatching { GnbNative.nativeGetPeersJson() }.getOrDefault("[]")
+                    } else "[]"
+                    val peersArr = if (running) runCatching { JSONArray(rawPeersJson) }.getOrNull() else null
+                    val region = SplitRoutingHelper.detectRegion(appCtx)
+                    UiSnapshot(running, reconnecting, rawStatus, st, effConf, hasConf, rawPeersJson, peersArr, region)
+                } catch (_: Exception) {
+                    null
+                }
+                uiHandler.post {
+                    refreshInFlight.set(false)
+                    if (snap != null && !isFinishing && !isDestroyed) {
+                        applyUiSnapshot(snap)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            refreshInFlight.set(false)
+        }
+    }
+
+    private fun applyUiSnapshot(snap: UiSnapshot) {
+        val running = snap.running
+        val reconnecting = snap.reconnecting
+        val rawStatus = snap.rawStatus
+        val st = snap.st
+        val effConf = snap.effConf
+        val hasConf = snap.hasConf
+        val rawPeersJson = snap.rawPeersJson
+        val peersArr = snap.peersArr
+        val region = snap.region
 
         // 顶部标题区保持干净：连接/重连/状态一切只在主卡片与心跳条体现，不改这里的文案。
         topSubtitleView.text = "私人加密组网"
@@ -2985,22 +3104,35 @@ class MainActivity : AppCompatActivity() {
         val rx = regexRx.find(rawStatus)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
         val tx = regexTx.find(rawStatus)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
 
-        if (reconnecting) {
+        val pendingAction = if (checkingConfig) GnbVpnService.ACTION_START else GnbVpnService.pendingAction
+        connectToggleBtn.isEnabled = pendingAction.isEmpty()
+        if (pendingAction.isNotEmpty()) {
+            showPendingAction(pendingAction)
+        } else if (reconnecting) {
             connectBadgeView.text = "● 正在重连..."
             connectBadgeView.setTextColor(Color.parseColor("#D97706"))
             connectToggleBtn.text = "断开连接"
-            connectToggleBtn.background = roundBg("#DC2626", 14)
+            if (lastBtnBgState != "RED") {
+                connectToggleBtn.background = btnBgRed
+                lastBtnBgState = "RED"
+            }
         } else if (running) {
             connectBadgeView.text = "● 已连接"
             connectBadgeView.setTextColor(Color.parseColor("#16A34A"))
             connectToggleBtn.text = "断开连接"
-            connectToggleBtn.background = roundBg("#DC2626", 14)
+            if (lastBtnBgState != "RED") {
+                connectToggleBtn.background = btnBgRed
+                lastBtnBgState = "RED"
+            }
         } else {
             val isErr = rawStatus.contains("ERROR")
             connectBadgeView.text = if (isErr) "● 连接失败" else "● 未连接"
             connectBadgeView.setTextColor(Color.parseColor(if (isErr) "#DC2626" else "#64748B"))
             connectToggleBtn.text = "一键连接"
-            connectToggleBtn.background = roundBg("#16A34A", 14)
+            if (lastBtnBgState != "GREEN") {
+                connectToggleBtn.background = btnBgGreen
+                lastBtnBgState = "GREEN"
+            }
             lastRxBytes = -1L
             lastTxBytes = -1L
             lastSampleMs = 0L
@@ -3038,13 +3170,8 @@ class MainActivity : AppCompatActivity() {
             st.lastError.isNotBlank() -> "失败"
             else -> "—"
         }
-        val rawPeersJson = if (running) {
-            runCatching { GnbNative.nativeGetPeersJson() }.getOrDefault("[]")
-        } else "[]"
-        val peersArr = if (running) runCatching { JSONArray(rawPeersJson) }.getOrNull() else null
         val exitWanIp = updateLiveProxyExitDisplay(peersArr)
 
-        val region = SplitRoutingHelper.detectRegion(this)
         val domesticIpText = st.observedIp.ifBlank { "—" }
         when (selectedMode) {
             GnbRouteMode.BYPASS_LAN -> {

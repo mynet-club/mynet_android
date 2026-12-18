@@ -30,7 +30,10 @@ class MyNetTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (GnbNative.nativeIsRunning()) {
+        if (GnbVpnService.pendingAction.isNotEmpty()) {
+            return
+        }
+        if (GnbNative.nativeIsRunning() || GnbVpnService.isReconnecting) {
             val stopIntent = Intent(this, GnbVpnService::class.java).apply {
                 putExtra(GnbVpnService.EXTRA_ACTION, GnbVpnService.ACTION_STOP)
             }

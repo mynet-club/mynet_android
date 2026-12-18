@@ -18,6 +18,11 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
+#ifdef __ANDROID__
+#include <pthread.h>
+#include <unistd.h>
+#include <android/log.h>
+#endif
 #include <sys/time.h>
 
 #include "gnb.h"
@@ -73,15 +78,68 @@ gnb_worker_t *gnb_worker_init(const char *name, gnb_core_t *gnb_core) {
     *gnb_worker = *gnb_worker_mod;
     gnb_worker->thread_worker_flag = 0;
     gnb_worker->thread_worker_run_flag = 0;
+#ifdef __ANDROID__
+    pthread_mutex_init(&gnb_worker->wake_lock, NULL);
+    pthread_condattr_t cond_attr;
+    pthread_condattr_init(&cond_attr);
+    pthread_condattr_setclock(&cond_attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&gnb_worker->wake_cond, &cond_attr);
+    pthread_condattr_destroy(&cond_attr);
+    gnb_worker->wake_pending = 0;
+    gnb_worker->wake_initialized = 1;
+#endif
     gnb_worker->init(gnb_worker, gnb_core);
     return gnb_worker;
 }
+
+#ifdef __ANDROID__
+void gnb_android_worker_wake(gnb_worker_t *worker) {
+    if (NULL == worker || !worker->wake_initialized) {
+        return;
+    }
+    pthread_mutex_lock(&worker->wake_lock);
+    worker->wake_pending = 1;
+    pthread_cond_signal(&worker->wake_cond);
+    pthread_mutex_unlock(&worker->wake_lock);
+}
+
+void gnb_android_worker_sleep_ms(gnb_worker_t *worker, int ms) {
+    if (ms <= 0 || NULL == worker || 0 == worker->thread_worker_flag) {
+        return;
+    }
+    if (!worker->wake_initialized) {
+        usleep((useconds_t)ms * 1000u);
+        return;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ts.tv_sec  += ms / 1000;
+    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) {
+        ts.tv_sec  += 1;
+        ts.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&worker->wake_lock);
+    if (worker->thread_worker_flag && !worker->wake_pending) {
+        pthread_cond_timedwait(&worker->wake_cond, &worker->wake_lock, &ts);
+    }
+    worker->wake_pending = 0;
+    pthread_mutex_unlock(&worker->wake_lock);
+}
+#endif
 
 void gnb_worker_wait_primary_worker_started(gnb_core_t *gnb_core) {
     do {
         if ( 1==gnb_core->primary_worker->thread_worker_run_flag ) {
             break;
         }
+#ifdef __ANDROID__
+        if ( NULL != gnb_core->ctl_block && NULL != gnb_core->ctl_block->core_zone &&
+             GNB_CORE_FLAG_STOP == gnb_core->ctl_block->core_zone->gnb_core_flag ) {
+            break;
+        }
+        usleep(1000);
+#endif
     } while(1);
 }
 
@@ -91,16 +149,43 @@ void gnb_worker_wait_worker_started(gnb_core_t *gnb_core, gnb_worker_t *worker) 
         if ( 1 == worker->thread_worker_run_flag ) {
             break;
         }
+#ifdef __ANDROID__
+        usleep(1000);
+#endif
     } while(1);
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WORKER [%s] is started!\n", worker->name);
 }
 
 void gnb_worker_wait_worker_stoped(gnb_core_t *gnb_core, gnb_worker_t *worker) {
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WAIT worker [%s] stoped...\n", worker->name);
+#ifdef __ANDROID__
+    struct timespec start_ts, now_ts;
+    clock_gettime(CLOCK_MONOTONIC, &start_ts);
+    int waited_iters = 0;
+    int warned = 0;
+#endif
     do {
         if ( 0 == worker->thread_worker_run_flag ) {
             break;
         }
+#ifdef __ANDROID__
+        if ((waited_iters % 20) == 0) {
+            gnb_android_worker_wake(worker);
+        }
+        waited_iters++;
+        if (!warned && (waited_iters % 500) == 0) {
+            clock_gettime(CLOCK_MONOTONIC, &now_ts);
+            long elapsed_ms = (now_ts.tv_sec - start_ts.tv_sec) * 1000L +
+                              (now_ts.tv_nsec - start_ts.tv_nsec) / 1000000L;
+            if (elapsed_ms >= 2000L) {
+                __android_log_print(ANDROID_LOG_WARN, "GnbNative",
+                    "Still waiting worker [%s] stop after %ldms", worker->name, elapsed_ms);
+                warned = 1;
+            }
+        }
+        // Other workers can be sleeping between ticks. Avoid spinning a CPU until they exit.
+        usleep(1000);
+#endif
     } while(1);
     GNB_LOG1(gnb_core->log, GNB_LOG_ID_CORE, "WORKER [%s] is stoped!\n", worker->name);
 }
@@ -114,6 +199,13 @@ void gnb_worker_sync_time(uint64_t *now_time_sec_ptr, uint64_t *now_time_usec_pt
 
 void gnb_worker_release(gnb_worker_t *gnb_worker, gnb_core_t *gnb_core) {
     gnb_worker->release(gnb_worker);
+#ifdef __ANDROID__
+    if (gnb_worker->wake_initialized) {
+        pthread_cond_destroy(&gnb_worker->wake_cond);
+        pthread_mutex_destroy(&gnb_worker->wake_lock);
+        gnb_worker->wake_initialized = 0;
+    }
+#endif
     gnb_heap_free(gnb_core->heap, gnb_worker);
     return;
 }
