@@ -73,7 +73,7 @@ LOAD 段 `0x4000`），发版包可用 `APK_TO_CHECK=<apk> make verify-16k` 复�
 | 通道 | 状态 |
 |---|---|
 | ctl 发布中心（`https://ctl.mynet.club`） | **待接入**：`ReleaseDomainService::PLATFORMS` 需要加 `android`（ext=apk）与架构 `arm64`，`parseFilename` 的平台枚举同步放开 |
-| GitHub Releases | 待接 `mynet_release` 流水线（`release.json` 已按契约提供 build/package） |
+| GitHub Releases | 待接 dsplat 通用发布流水线（`release.json` 已按契约提供 build/package） |
 | 应用商店（小米/华为/OPPO/vivo/应用宝） | 另需：AAB、图标 512、截图、隐私政策 URL、软著/备案号 —— 未开始 |
 
 ## 5. 从 debug 签名迁移

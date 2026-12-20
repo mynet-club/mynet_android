@@ -62,4 +62,4 @@ MyNet Android 是 MyNet 统一组网体系的移动端正式客户端，面向�
 - **Sprint 2（完整交互）**
   - 内置相机扫码 + 分应用代理选择器 UI + 通用网关租户选择引导 + 电池优化保活引导 + 诊断包导出。
 - **Sprint 3（发布工程化）**
-  - Release 签名配置、ABI 拆分瘦身、对接 `mynet_release` 发布流水线，打 `v0.1.0-beta` Tag。
+  - Release 签名配置、ABI 拆分瘦身、对接 dsplat 通用发布流水线，打 `v0.1.0-beta` Tag。
