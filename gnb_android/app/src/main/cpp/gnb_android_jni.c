@@ -387,6 +387,15 @@ Java_club_mynet_gnb_GnbNative_nativeIsRunning(JNIEnv *env, jclass clazz) {
     return atomic_load(&g_running) ? JNI_TRUE : JNI_FALSE;
 }
 
+#include "peer_link.h"
+
+static peer_link_t node_link(const gnb_node_t *n, uint64_t now) {
+    return peer_link(now,
+        n->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG ? n->addr4_update_ts_sec : 0,
+        n->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG ? n->addr6_update_ts_sec : 0,
+        n->last_relay_nodeid ? n->last_relay_node_ts_sec : 0, n->relay_receive_ts_sec);
+}
+
 JNIEXPORT jstring JNICALL
 Java_club_mynet_gnb_GnbNative_nativeGetStatusSummary(JNIEnv *env, jclass clazz) {
     (void)clazz;
@@ -409,7 +418,7 @@ Java_club_mynet_gnb_GnbNative_nativeGetStatusSummary(JNIEnv *env, jclass clazz) 
             if (n->uuid64 == g_gnb_core->local_node->uuid64) {
                 continue;
             }
-            if ((GNB_NODE_STATUS_IPV4_PONG | GNB_NODE_STATUS_IPV6_PONG) & n->udp_addr_status) {
+            if (node_link(n, time(NULL)) != LINK_DOWN) {
                 online++;
             }
             in_bytes  += n->in_bytes;
@@ -464,7 +473,7 @@ Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
 
     off += (size_t)snprintf(buf + off, sizeof(buf) - off, "[");
     int first = 1;
-    for (uint64_t i = 0; i < node_num && off + 320 < sizeof(buf); i++) {
+    for (uint64_t i = 0; i < node_num && off + 400 < sizeof(buf); i++) {
         gnb_node_t *n = &ctl->node_zone->node[i];
         if (n->uuid64 == local_uuid) {
             continue;
@@ -499,18 +508,21 @@ Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
                 }
             }
         }
-        int direct = (GNB_NODE_STATUS_IPV4_PONG & n->udp_addr_status) ? 1 : 0;
-        long long latency_ms = (long long)(n->addr4_ping_latency_usec / 1000);
+        peer_link_t link = node_link(n, time(NULL));
+        int direct = link == LINK_V4 || link == LINK_V6;
+        long long latency_ms = (link == LINK_V4 ? n->addr4_ping_latency_usec :
+                                link == LINK_V6 ? n->addr6_ping_latency_usec : 0) / 1000;
         if (latency_ms < 0) {
             latency_ms = 0;
         }
         off += (size_t)snprintf(buf + off, sizeof(buf) - off,
-                 "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"wan_ip\":\"%s\",\"direct\":%s,\"latency_ms\":%lld,"
+                 "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"wan_ip\":\"%s\",\"connection_status\":\"%s\",\"direct\":%s,\"latency_ms\":%lld,"
                  "\"rx\":%llu,\"tx\":%llu,\"last_seen\":%llu}",
                  first ? "" : ",",
                  (unsigned long long)n->uuid64,
                  ip4,
                  wan_ip4,
+                 direct ? "direct" : link == LINK_RELAY ? "relay" : "disconnected",
                  direct ? "true" : "false",
                  latency_ms,
                  (unsigned long long)n->in_bytes,

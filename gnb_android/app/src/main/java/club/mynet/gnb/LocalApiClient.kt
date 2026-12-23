@@ -47,6 +47,8 @@ object LocalApiClient {
 
     fun getIdentity(): ApiResult = request("GET", "/api/v1/config/identity", null)
 
+    // Device picker and presence polling share a rotating account session.
+    @Synchronized
     fun getCloudNodes(): ApiResult = request("GET", "/api/v1/config/cloud", null, readTimeoutMs = 25000)
 
     fun getProxyPolicy(): ApiResult = request("GET", "/api/v1/plugin/proxy", null)

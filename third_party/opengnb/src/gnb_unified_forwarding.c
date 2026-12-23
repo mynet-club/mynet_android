@@ -199,6 +199,9 @@ int gnb_unified_forwarding_inet(gnb_core_t *gnb_core, gnb_payload16_t *payload) 
         return UNIFIED_FORWARDING_TO_INET;
     }
     //payload to tun
+    if (unified_forwarding_nodeid && unified_forwarding_nodeid != src_nodeid) {
+        src_node->relay_receive_ts_sec = gnb_core->now_time_sec;
+    }
     src_node->unified_forwarding_nodeid      = unified_forwarding_nodeid;
     src_node->unified_forwarding_node_ts_sec = gnb_core->now_time_sec;
     gnb_payload16_set_size( payload, in_payload_size - sizeof(gnb_unified_forwarding_frame_foot_t) );
@@ -285,6 +288,9 @@ int gnb_unified_forwarding_multi_path_inet(gnb_core_t *gnb_core, gnb_payload16_t
     }
     dst_node->unified_forwarding_recv_seq_array[min_seq_idx] = unified_forwarding_seq;
     //payload to tun
+    if (unified_forwarding_nodeid && unified_forwarding_nodeid != src_nodeid) {
+        src_node->relay_receive_ts_sec = gnb_core->now_time_sec;
+    }
     src_node->unified_forwarding_nodeid      = unified_forwarding_nodeid;
     src_node->unified_forwarding_node_ts_sec = gnb_core->now_time_sec;
     gnb_payload16_set_size( payload, in_payload_size - sizeof(gnb_unified_forwarding_frame_foot_t) );

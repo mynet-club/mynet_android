@@ -141,7 +141,7 @@ class QrScanActivity : AppCompatActivity() {
             textSize = 14f
             isAllCaps = false
             setTextColor(Color.WHITE)
-            background = roundBg("#66000000", 18)
+            background = roundBg("#CC172C56", 18)
             setPadding(dp(14), dp(6), dp(14), dp(6))
             setOnClickListener { finish() }
         }
@@ -189,7 +189,7 @@ class QrScanActivity : AppCompatActivity() {
             textSize = 13.5f
             isAllCaps = false
             setTextColor(Color.WHITE)
-            background = roundBg("#881E293B", 20)
+            background = roundBg("#DD173464", 20)
             setPadding(dp(20), dp(10), dp(20), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -202,7 +202,7 @@ class QrScanActivity : AppCompatActivity() {
             textSize = 13.5f
             isAllCaps = false
             setTextColor(Color.WHITE)
-            background = roundBg("#CC2563EB", 20)
+            background = roundBg("#E02454CC", 20)
             setPadding(dp(20), dp(10), dp(20), dp(10))
             setOnClickListener { galleryPickerLauncher.launch("image/*") }
         }
@@ -345,7 +345,7 @@ class QrScanActivity : AppCompatActivity() {
         )
         runCatching { session.setRepeatingRequest(req.build(), null, bgHandler) }
         torchBtn.text = if (torchEnabled) "关闭手电" else "手电筒"
-        torchBtn.background = roundBg(if (torchEnabled) "#CCF59E0B" else "#881E293B", 20)
+        torchBtn.background = roundBg(if (torchEnabled) "#CCF59E0B" else "#DD173464", 20)
     }
 
     private fun processYuvImage(image: Image) {
@@ -434,7 +434,7 @@ class QrScanActivity : AppCompatActivity() {
         private val scrimPaint = Paint().apply { color = Color.parseColor("#88000000") }
         private val clearPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) }
         private val borderPaint = Paint().apply {
-            color = Color.parseColor("#3B82F6")
+            color = Color.parseColor("#53ECD8")
             style = Paint.Style.STROKE
             strokeWidth = dp(3).toFloat()
             strokeCap = Paint.Cap.ROUND

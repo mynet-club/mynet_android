@@ -136,6 +136,7 @@ typedef struct _gnb_node_t {
     gnb_uuid_t last_relay_nodeid;
     #define GNB_LAST_RELAY_NODE_EXPIRED_SEC         145
     uint64_t last_relay_node_ts_sec;
+    uint64_t relay_receive_ts_sec;
 
     gnb_uuid_t unified_forwarding_nodeid;
     #define GNB_UNIFIED_FORWARDING_NODE_EXPIRED_SEC 15
