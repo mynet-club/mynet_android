@@ -28,6 +28,9 @@ static fn_str0     p_logout = NULL;
 static fn_str0     p_list_nodes = NULL;
 static fn_str1     p_claim_node = NULL;
 static fn_str1     p_claim_token = NULL;
+static fn_str1     p_claim_probe = NULL;
+static fn_str1     p_claim_reuse = NULL;
+static fn_str1     p_claim_force = NULL;
 static fn_sync     p_sync_bundle = NULL;
 static fn_stats    p_update_stats = NULL;
 static fn_str0     p_get_state = NULL;
@@ -52,6 +55,9 @@ static int ensure_loaded(void) {
     p_list_nodes   = (fn_str0)dlsym(g_lib, "MynetAgentListNodes");
     p_claim_node   = (fn_str1)dlsym(g_lib, "MynetAgentClaimNode");
     p_claim_token  = (fn_str1)dlsym(g_lib, "MynetAgentClaimToken");
+    p_claim_probe  = (fn_str1)dlsym(g_lib, "MynetAgentClaimProbe");
+    p_claim_reuse  = (fn_str1)dlsym(g_lib, "MynetAgentClaimTokenReuse");
+    p_claim_force  = (fn_str1)dlsym(g_lib, "MynetAgentClaimTokenForce");
     p_sync_bundle  = (fn_sync)dlsym(g_lib, "MynetAgentSyncBundle");
     p_update_stats = (fn_stats)dlsym(g_lib, "MynetAgentUpdateVpnStats");
     p_get_state    = (fn_str0)dlsym(g_lib, "MynetAgentGetState");
@@ -158,7 +164,41 @@ Java_club_mynet_gnb_MynetAgentNative_nativeClaimToken(JNIEnv *env, jclass cls, j
     (void)cls;
     if (!ensure_loaded() || !p_claim_token) return err_not_loaded(env);
     const char *raw = jRaw ? (*env)->GetStringUTFChars(env, jRaw, NULL) : "";
+    if (!raw) return NULL;
     char *res = p_claim_token((char *)raw);
+    if (jRaw) (*env)->ReleaseStringUTFChars(env, jRaw, raw);
+    return consume_cstr(env, res);
+}
+
+JNIEXPORT jstring JNICALL
+Java_club_mynet_gnb_MynetAgentNative_nativeClaimProbe(JNIEnv *env, jclass cls, jstring jRaw) {
+    (void)cls;
+    if (!ensure_loaded() || !p_claim_probe) return err_not_loaded(env);
+    const char *raw = jRaw ? (*env)->GetStringUTFChars(env, jRaw, NULL) : "";
+    if (!raw) return NULL;
+    char *res = p_claim_probe((char *)raw);
+    if (jRaw) (*env)->ReleaseStringUTFChars(env, jRaw, raw);
+    return consume_cstr(env, res);
+}
+
+JNIEXPORT jstring JNICALL
+Java_club_mynet_gnb_MynetAgentNative_nativeClaimTokenReuse(JNIEnv *env, jclass cls, jstring jRaw) {
+    (void)cls;
+    if (!ensure_loaded() || !p_claim_reuse) return err_not_loaded(env);
+    const char *raw = jRaw ? (*env)->GetStringUTFChars(env, jRaw, NULL) : "";
+    if (!raw) return NULL;
+    char *res = p_claim_reuse((char *)raw);
+    if (jRaw) (*env)->ReleaseStringUTFChars(env, jRaw, raw);
+    return consume_cstr(env, res);
+}
+
+JNIEXPORT jstring JNICALL
+Java_club_mynet_gnb_MynetAgentNative_nativeClaimTokenForce(JNIEnv *env, jclass cls, jstring jRaw) {
+    (void)cls;
+    if (!ensure_loaded() || !p_claim_force) return err_not_loaded(env);
+    const char *raw = jRaw ? (*env)->GetStringUTFChars(env, jRaw, NULL) : "";
+    if (!raw) return NULL;
+    char *res = p_claim_force((char *)raw);
     if (jRaw) (*env)->ReleaseStringUTFChars(env, jRaw, raw);
     return consume_cstr(env, res);
 }

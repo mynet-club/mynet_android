@@ -11,13 +11,10 @@ GO_EXTLD := -extldflags "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=1638
 .PHONY: agent-bridge build verify-16k dist clean
 
 agent-bridge:
-	mkdir -p gnb_android/app/src/main/jniLibs/arm64-v8a gnb_android/app/src/main/jniLibs/armeabi-v7a
+	mkdir -p gnb_android/app/src/main/jniLibs/arm64-v8a
 	cd agent_bridge && CC=$(NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang \
 		CGO_ENABLED=1 GOOS=android GOARCH=arm64 go build -buildvcs=false -buildmode=c-shared -trimpath -ldflags='-s -w $(GO_EXTLD)' \
 		-o ../gnb_android/app/src/main/jniLibs/arm64-v8a/libmynet_agent.so .
-	cd agent_bridge && CC=$(NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi26-clang \
-		CGO_ENABLED=1 GOOS=android GOARCH=arm GOARM=7 go build -buildvcs=false -buildmode=c-shared -trimpath -ldflags='-s -w $(GO_EXTLD)' \
-		-o ../gnb_android/app/src/main/jniLibs/armeabi-v7a/libmynet_agent.so .
 	rm -f gnb_android/app/src/main/jniLibs/*/libmynet_agent.h
 
 # ⚠️ 必须依赖 agent-bridge：APK 里打包的是 jniLibs 下的预编译 .so，

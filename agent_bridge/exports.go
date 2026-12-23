@@ -210,20 +210,28 @@ func MynetAgentClaimProbe(rawInputC *C.char) *C.char {
 //
 //export MynetAgentClaimToken
 func MynetAgentClaimToken(rawInputC *C.char) *C.char {
-	return doClaimToken(C.GoString(rawInputC), false)
+	return doClaimToken(C.GoString(rawInputC), false, false)
 }
 
 // MynetAgentClaimTokenForce 用户在确认框里选择「重建密钥」后调用。
 //
 //export MynetAgentClaimTokenForce
 func MynetAgentClaimTokenForce(rawInputC *C.char) *C.char {
-	return doClaimToken(C.GoString(rawInputC), true)
+	return doClaimToken(C.GoString(rawInputC), true, false)
 }
 
-func doClaimToken(raw string, rebuildKeys bool) *C.char {
+//export MynetAgentClaimTokenReuse
+func MynetAgentClaimTokenReuse(rawInputC *C.char) *C.char {
+	return doClaimToken(C.GoString(rawInputC), false, true)
+}
+
+func doClaimToken(raw string, rebuildKeys, reuseKeys bool) *C.char {
 	gw, token, nodeID := parseClaimInput(raw)
 	if len(token) != 64 {
 		return errResp("未识别到有效的 64 位配对码 / 二维码 Token")
+	}
+	if reuseKeys && (nodeID == "" || rebuildKeys) {
+		return errResp("请扫描含目标节点的二维码以使用原密钥")
 	}
 	if gw != "" {
 		globalAgent.mu.Lock()
@@ -236,6 +244,9 @@ func doClaimToken(raw string, rebuildKeys bool) *C.char {
 	argv := []string{"node", "claim", "--token", token, "--vpn-type", "gnb"}
 	if nodeID != "" {
 		argv = append(argv, "--node", nodeID)
+	}
+	if reuseKeys {
+		argv = append(argv, "--reuse-keys")
 	}
 	if rebuildKeys {
 		argv = append(argv, "--rebuild-keys")

@@ -2892,50 +2892,60 @@ class MainActivity : AppCompatActivity() {
         bgExec.execute {
             MynetAgentNative.ensureStarted(applicationContext)
             val probe = runCatching { JSONObject(MynetAgentNative.nativeClaimProbe(raw)) }.getOrNull()
-            val hasLocalKey = probe?.optBoolean("has_local_key", false) == true
             uiHandler.post {
-                if (hasLocalKey) {
-                    confirmRebuildKeys(
-                        nodeId = probe?.optString("node_id").orEmpty(),
-                        keyPath = probe?.optString("key_path").orEmpty(),
-                    ) { startClaimToken(raw, rebuildKeys = true) }
+                if (probe == null || !probe.optBoolean("ok") || probe.opt("has_local_key") !is Boolean) {
+                    val reason = probe?.optString("error").orEmpty().ifBlank { "无法检查本机设备，请重试" }
+                    tokenResultView.text = "绑定预检失败：$reason"
+                    return@post
+                }
+                if (probe.getBoolean("has_local_key")) {
+                    chooseClaimKeys(raw, probe.optString("node_id"))
                 } else {
-                    startClaimToken(raw, rebuildKeys = false)
+                    startClaimToken(raw, ClaimMode.NEW)
                 }
             }
         }
     }
 
-    private fun confirmRebuildKeys(nodeId: String, keyPath: String, onConfirm: () -> Unit) {
-        val who = if (nodeId.isBlank()) "该设备" else "设备 ${displayNodeName(nodeId)}"
+    private enum class ClaimMode { NEW, REUSE, REBUILD }
+
+    private fun chooseClaimKeys(raw: String, nodeId: String) {
+        tokenResultView.text = "本机已有原密钥，请选择绑定方式"
         AlertDialog.Builder(this)
-            .setTitle("$who 已在本机绑定过")
-            .setMessage(
-                buildString {
-                    append("本机已有该设备的私钥")
-                    if (keyPath.isNotBlank()) append("：\n").append(keyPath)
-                    append("\n\n重建密钥会替换旧私钥，旧设备与已同步旧公钥的对端将失联。\n")
-                    append("如果只是想重新连接，请取消本对话框，直接去【连接】页点连接。")
-                }
-            )
-            .setNegativeButton("取消（保留原密钥）") { _, _ ->
-                tokenResultView.text = "已取消：原密钥保持不变"
-            }
-            .setPositiveButton("重建密钥") { _, _ -> onConfirm() }
-            .show()
+            .setTitle("绑定设备 ${displayNodeName(nodeId)}")
+            .setMessage("本机已保存该设备的密钥。使用原密钥绑定会重新登记原公钥，保留本机私钥。")
+            .setPositiveButton("使用原密钥绑定") { _, _ -> startClaimToken(raw, ClaimMode.REUSE) }
+            .setNeutralButton("重建密钥") { _, _ -> confirmRebuildKeys(raw, nodeId) }
+            .setNegativeButton("取消") { _, _ -> tokenResultView.text = "已取消绑定" }
+            .setOnCancelListener { tokenResultView.text = "已取消绑定" }
+            .show().apply { polish() }
     }
 
-    private fun startClaimToken(raw: String, rebuildKeys: Boolean) {
-        tokenResultView.text =
-            if (rebuildKeys) "正在按确认重建密钥并绑定..." else "正在本机生成 Ed25519 密钥并向网关绑定..."
+    private fun confirmRebuildKeys(raw: String, nodeId: String) {
+        val who = if (nodeId.isBlank()) "该设备" else displayNodeName(nodeId)
+        AlertDialog.Builder(this)
+            .setTitle("确认重建密钥？")
+            .setMessage("将替换「$who」的原密钥。使用旧密钥的设备将失联，对端需要重新同步公钥。")
+            .setNegativeButton("取消") { _, _ -> tokenResultView.text = "已取消重建，原密钥保持不变" }
+            .setOnCancelListener { tokenResultView.text = "已取消重建，原密钥保持不变" }
+            .setPositiveButton("重建并绑定") { _, _ -> startClaimToken(raw, ClaimMode.REBUILD) }
+            .show().apply { polish() }
+    }
+
+    private fun startClaimToken(raw: String, mode: ClaimMode) {
+        tokenResultView.text = when (mode) {
+            ClaimMode.REUSE -> "正在使用原密钥绑定…"
+            ClaimMode.REBUILD -> "正在重建密钥并绑定…"
+            ClaimMode.NEW -> "正在生成密钥并绑定…"
+        }
         bgExec.execute {
             MynetAgentNative.ensureStarted(applicationContext)
             val resp = runCatching {
                 JSONObject(
-                    if (rebuildKeys) {
-                        MynetAgentNative.nativeClaimTokenForce(raw)
-                    } else {
-                        MynetAgentNative.nativeClaimToken(raw)
+                    when (mode) {
+                        ClaimMode.REUSE -> MynetAgentNative.nativeClaimTokenReuse(raw)
+                        ClaimMode.REBUILD -> MynetAgentNative.nativeClaimTokenForce(raw)
+                        ClaimMode.NEW -> MynetAgentNative.nativeClaimToken(raw)
                     }
                 )
             }.getOrElse { JSONObject().put("ok", false).put("error", it.message) }
@@ -2943,18 +2953,21 @@ class MainActivity : AppCompatActivity() {
             if (nid.isNotBlank()) readNodeNameFromBundle(nid)
             uiHandler.post {
                 when {
-                    // 后端/CLI 也拦住了未确认的重建：给用户同一个确认框，确认后带 force 重试
-                    resp.optBoolean("needs_confirm", false) && !rebuildKeys -> {
-                        tokenResultView.text = "该设备已在本机绑定过，等待你确认是否重建密钥"
-                        confirmRebuildKeys(
-                            nodeId = resp.optString("node_id").orEmpty(),
-                            keyPath = "",
-                        ) { startClaimToken(raw, rebuildKeys = true) }
+                    resp.optBoolean("needs_confirm") && mode == ClaimMode.REUSE -> {
+                        tokenResultView.text = "绑定未完成：云端公钥与本机原密钥不一致。原密钥已保留，请核对设备。"
+                    }
+                    resp.optBoolean("needs_confirm") && mode == ClaimMode.NEW -> {
+                        tokenResultView.text = "该设备已有密钥，未替换"
+                        confirmRebuildKeys(raw, nid)
                     }
                     resp.optBoolean("ok", false) -> {
                         resetAccount()
                         tokenResultView.text = "✓ 绑定成功（设备 ${displayNodeName(nid)}），正在跳转连接页..."
-                        toast(if (rebuildKeys) "已重建密钥并绑定" else "设备绑定完成")
+                        toast(when (mode) {
+                            ClaimMode.REUSE -> "已使用原密钥绑定"
+                            ClaimMode.REBUILD -> "已重建密钥并绑定"
+                            ClaimMode.NEW -> "设备绑定完成"
+                        })
                         switchTab(0)
                     }
                     else -> {

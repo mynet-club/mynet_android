@@ -52,7 +52,7 @@ sh scripts/release_package.sh /opt/mynet-club/artifacts/mynet_android/1.7.0 1.7.
 `dist/release/<ver>/`：
 
 ```
-mynet_android_android_arm64_v1.7.0.apk              已签名 APK（arm64-v8a + armeabi-v7a）
+mynet_android_android_arm64_v1.7.0.apk              已签名 APK（仅 arm64-v8a）
 mynet_android_android_arm64_v1.7.0.apk.sha256       sha256
 mynet_android_android_arm64_v1.7.0.signature.txt    apksigner 证书指纹
 ```

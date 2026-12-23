@@ -44,20 +44,25 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.RGBLuminanceSource
-import com.google.zxing.common.HybridBinarizer
-import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class QrScanActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_SCAN_RESULT = "SCAN_RESULT"
+    }
+
+    private var previewAspect = 0f
+
+    private fun fitPreview() {
+        val w = textureView.width.toFloat()
+        val h = textureView.height.toFloat()
+        if (w <= 0 || h <= 0 || previewAspect <= 0) return
+        val ratio = previewAspect * h / w
+        textureView.setTransform(android.graphics.Matrix().apply {
+            setScale(maxOf(1f, ratio), maxOf(1f, 1f / ratio), w / 2, h / 2)
+        })
     }
 
     private lateinit var textureView: TextureView
@@ -73,12 +78,9 @@ class QrScanActivity : AppCompatActivity() {
     private val decoded = AtomicBoolean(false)
     private var lastDecodeMs = 0L
 
-    private val qrReader = MultiFormatReader().apply {
-        val hints = EnumMap<DecodeHintType, Any>(DecodeHintType::class.java)
-        hints[DecodeHintType.POSSIBLE_FORMATS] = listOf(BarcodeFormat.QR_CODE)
-        hints[DecodeHintType.TRY_HARDER] = true
-        setHints(hints)
-    }
+    private val decoder = QrDecoder()
+    private var luminance = ByteArray(0)
+    private var focusArea: android.hardware.camera2.params.MeteringRectangle? = null
 
     private val cameraPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -115,7 +117,7 @@ class QrScanActivity : AppCompatActivity() {
                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                     checkPermAndOpenCamera()
                 }
-                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = fitPreview()
                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
                 override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
             }
@@ -267,13 +269,25 @@ class QrScanActivity : AppCompatActivity() {
         val chars = cm.getCameraCharacteristics(camId)
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
         val yuvSizes = map.getOutputSizes(ImageFormat.YUV_420_888) ?: arrayOf(Size(640, 480))
-        val targetSize = yuvSizes
-            .filter { it.width in 640..1280 && it.height in 480..960 }
-            .minByOrNull { Math.abs(it.width - 960) }
-            ?: yuvSizes.minByOrNull { it.width * it.height }
-            ?: Size(640, 480)
+        val previewSizes = map.getOutputSizes(SurfaceTexture::class.java)?.toSet().orEmpty()
+        val common = yuvSizes.filter { it in previewSizes }.ifEmpty { yuvSizes.toList() }
+        val targetSize = common.filter { it.width <= 1920 && it.height <= 1080 }
+            .maxByOrNull { it.width * it.height }
+            ?: common.minByOrNull { it.width * it.height } ?: return
+        val sensor = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        if (sensor != null && (chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) > 0) {
+            val half = minOf(sensor.width(), sensor.height()) / 4
+            focusArea = android.hardware.camera2.params.MeteringRectangle(
+                sensor.centerX() - half, sensor.centerY() - half, half * 2, half * 2, 1000
+            )
+        }
 
         imageReader?.close()
+        // Portrait activity. TextureView rotates the camera buffer but stretches it to the view.
+        val orientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        previewAspect = if (orientation % 180 == 0) targetSize.width.toFloat() / targetSize.height
+                        else targetSize.height.toFloat() / targetSize.width
+        textureView.post { fitPreview() }
         imageReader = ImageReader.newInstance(targetSize.width, targetSize.height, ImageFormat.YUV_420_888, 2).apply {
             setOnImageAvailableListener({ reader ->
                 val img = reader.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -316,6 +330,7 @@ class QrScanActivity : AppCompatActivity() {
                 addTarget(previewSurface)
                 addTarget(analysisSurface)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                focusArea?.let { set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             }
             previewRequestBuilder = req
@@ -350,8 +365,8 @@ class QrScanActivity : AppCompatActivity() {
 
     private fun processYuvImage(image: Image) {
         if (decoded.get()) return
-        val now = System.currentTimeMillis()
-        if (now - lastDecodeMs < 150) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastDecodeMs < 90) return
         lastDecodeMs = now
 
         val yPlane = image.planes[0]
@@ -359,22 +374,17 @@ class QrScanActivity : AppCompatActivity() {
         val h = image.height
         val rowStride = yPlane.rowStride
         val buf = yPlane.buffer
-        val data = ByteArray(w * h)
+        if (luminance.size != w * h) luminance = ByteArray(w * h)
+        val start = buf.position()
         if (rowStride == w) {
-            buf.get(data, 0, w * h)
+            buf.get(luminance)
         } else {
-            val rowBuf = ByteArray(rowStride)
             for (row in 0 until h) {
-                val len = if (row == h - 1) minOf(rowStride, buf.remaining()) else rowStride
-                buf.get(rowBuf, 0, len)
-                System.arraycopy(rowBuf, 0, data, row * w, minOf(w, len))
+                buf.position(start + row * rowStride)
+                buf.get(luminance, row * w, w)
             }
         }
-
-        val source = PlanarYUVLuminanceSource(data, w, h, 0, 0, w, h, false)
-        val bitmap = BinaryBitmap(HybridBinarizer(source))
-        val text = runCatching { qrReader.decodeWithState(bitmap).text }.getOrNull()
-        qrReader.reset()
+        val text = decoder.frame(luminance, w, h)
 
         if (!text.isNullOrBlank() && decoded.compareAndSet(false, true)) {
             runOnUiThread {
@@ -397,8 +407,7 @@ class QrScanActivity : AppCompatActivity() {
                 val pixels = IntArray(bmp.width * bmp.height)
                 bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
                 val source = RGBLuminanceSource(bmp.width, bmp.height, pixels)
-                val res = qrReader.decodeWithState(BinaryBitmap(HybridBinarizer(source))).text
-                qrReader.reset()
+                val res = QrDecoder().decode(source)
                 bmp.recycle()
                 res
             }.getOrNull()
