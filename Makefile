@@ -45,3 +45,12 @@ dist: build
 clean:
 	ANDROID_HOME=$(ANDROID_HOME) ANDROID_SDK_ROOT=$(ANDROID_HOME) gradle -p gnb_android clean
 	rm -rf dist
+
+# Linux host regression with a mock resolver, no Android SDK required.
+.PHONY: test-smart-dns
+test-smart-dns:
+	@mkdir -p gnb_android/app/build/host-tests
+	$(CC) -std=gnu11 -Wall -Wextra -Werror -pthread -Ignb_android/app/src/main/cpp \
+		tests/smart_dns_test.c gnb_android/app/src/main/cpp/mynet_smart_dns.c \
+		-o gnb_android/app/build/host-tests/smart_dns_test
+	gnb_android/app/build/host-tests/smart_dns_test

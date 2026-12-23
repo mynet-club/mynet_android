@@ -6,8 +6,8 @@ Android 应用通过 VpnService、JNI 和 Go Bridge 使用 MyNet GNB。只构建
 
 开发工作区将 `mynet_android`、`mynet_gnb`、`mynet_agent` 放在同一父目录。配套验证过的 GNB 提交记录在 `gnb.revision`，开发默认编译兄弟仓库的当前源码。复现时先核对 `git -C ../mynet_gnb rev-parse HEAD` 和工作区状态。上游更新统一在 GNB 仓库集成。
 
-- GNB 核心、UTC 策略与 Proxy 由 `../mynet_gnb` 提供。Android 的 TUN、socket 保护、智能 DNS、线程唤醒和 poll 循环在 `../mynet_gnb/mynet/platform/android/`。
-- `gnb_android/app/src/main/cpp/` 只维护 JNI、应用状态转换和最终链接。CMake 将 `gnb_core` 对象和 JNI 一起链接成 `libgnb.so`。GNB 侧 UTC 策略已编入，独立 utcd 端点尚未嵌入。
+- GNB 核心、UTC 策略与 Proxy 由 `../mynet_gnb` 提供。Android 的 TUN、socket 保护、线程唤醒和 poll 循环在 `../mynet_gnb/mynet/platform/android/`。
+- `gnb_android/app/src/main/cpp/` 维护 JNI、应用状态转换和智能 DNS。JNI 在启动前通过 `gnb_android_ops_t` 注册回调，DNS 任务按连接代次隔离。CMake 将 `gnb_core`、`gnb_android_platform` 和应用代码链接成 `libgnb.so`。GNB 侧 UTC 策略已编入，独立 utcd 端点尚未嵌入。
 - 编译机同步脚本将本机 GNB 的 `src/`、`libs/`、`mynet/` 传到 Android 构建目录下的 `.gnb-source/`，用 `MYNET_GNB_ROOT` 显式指定路径。此目录是临时构建输入，禁止手工维护。许可证保留在 `licenses/opengnb/`。
 
 ## 架构要点
@@ -26,6 +26,7 @@ Android 应用通过 VpnService、JNI 和 Go Bridge 使用 MyNet GNB。只构建
 
 ```bash
 # 在已同步上述三个仓库的编译机上，从 mynet_android 根目录运行
+make test-smart-dns  # Linux 上的离线 DNS 回归
 make build
 make verify-16k APK_TO_CHECK=gnb_android/app/build/outputs/apk/debug/app-debug.apk
 # 产物：gnb_android/app/build/outputs/apk/debug/app-debug.apk

@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <android/log.h>
-#include "gnb_android.h"
+#include "mynet_smart_dns.h"
 
 #define LOG_TAG "MynetAgentJNI"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)

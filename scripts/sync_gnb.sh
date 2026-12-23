@@ -4,6 +4,7 @@ set -eu
 host=${1:?build host}
 remote=${2:?remote Android directory}
 gnb=$(cd "$(dirname "$0")/../../mynet_gnb" && pwd)
+test -f "$gnb/mynet/CMakeLists.txt"
 test -f "$gnb/mynet/platform/android/CMakeLists.txt"
 actual=$(git -C "$gnb" rev-parse HEAD)
 expected=$(cat "$(dirname "$0")/../gnb.revision")

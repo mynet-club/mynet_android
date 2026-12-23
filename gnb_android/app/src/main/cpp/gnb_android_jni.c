@@ -22,6 +22,7 @@
 #include "gnb.h"
 #include "gnb_version.h"
 #include "gnb_android.h"
+#include "mynet_smart_dns.h"
 #include "gnb_core.h"
 #include "gnb_conf_file.h"
 #include "gnb_log.h"
@@ -127,7 +128,7 @@ static int64_t monotonic_now_ms(void) {
 // close_tun runs synchronously after all packet workers have quiesced.
 static _Thread_local int stopping_fd = -1;
 static _Thread_local int64_t stop_begin_ms = 0;
-void gnb_android_release_stopping_fd(void) {
+static void release_stopping_fd(void) {
     if (stopping_fd >= 0) {
         close(stopping_fd);
         stopping_fd = -1;
@@ -256,8 +257,15 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
     LOGI("Starting " GNB_VERSION_STRING ": conf=%s run=%s tunFd=%d", conf_dir, run_dir, (int)tunFd);
 
     install_signals();
+    const gnb_android_ops_t ops = {
+        .protect_socket = jni_protect_socket,
+        .tun_changed = mynet_smart_dns_tun_changed,
+        .tun_closed = release_stopping_fd,
+        .consume_read = mynet_smart_dns_consume,
+        .rewrite_write = mynet_smart_dns_rewrite,
+    };
+    gnb_android_set_ops(&ops);
     gnb_android_set_tun_fd((int)tunFd);
-    gnb_android_set_protect_callback(jni_protect_socket);
 
     /* Reset getopt_long global state for repeated start/stop cycles */
     optind = 1;
@@ -345,7 +353,7 @@ Java_club_mynet_gnb_GnbNative_nativeStop(JNIEnv *env, jclass clazz, jint fd) {
     pthread_mutex_lock(&g_state_lock);
     gnb_android_set_tun_fd(-1);
     if (!atomic_load(&g_running) && NULL == g_gnb_core) {
-        gnb_android_release_stopping_fd();
+        release_stopping_fd();
         stop_begin_ms = 0;
         pthread_mutex_unlock(&g_state_lock);
         return;
@@ -371,7 +379,7 @@ Java_club_mynet_gnb_GnbNative_nativeStop(JNIEnv *env, jclass clazz, jint fd) {
         gnb_core_release(core);
     }
     g_gnb_core = NULL;
-    gnb_android_release_stopping_fd();
+    release_stopping_fd();
     LOGI("OpenGNB stopped cleanly in %lldms", (long long)(monotonic_now_ms() - stop_begin_ms));
     stop_begin_ms = 0;
     pthread_mutex_unlock(&g_state_lock);
@@ -539,7 +547,7 @@ Java_club_mynet_gnb_GnbNative_nativeSetSmartDns(JNIEnv *env, jclass clazz, jbool
     if (jOverseasDns != NULL) {
         dns_ip = (*env)->GetStringUTFChars(env, jOverseasDns, NULL);
     }
-    gnb_android_set_smart_dns(enabled ? 1 : 0, dns_ip);
+    mynet_smart_dns_configure(enabled ? 1 : 0, dns_ip);
     if (dns_ip != NULL) {
         (*env)->ReleaseStringUTFChars(env, jOverseasDns, dns_ip);
     }
