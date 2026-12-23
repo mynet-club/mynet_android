@@ -1,13 +1,16 @@
 # mynet_android
 
-MyNet Android 客户端仓库。当前处于 **Phase 1（`gnb_android`）**，仅实现免 Root 的 OpenGNB 数据面与 USB 手动配置调试壳。
+Android 应用通过 VpnService、JNI 和 Go Bridge 使用 MyNet GNB。只构建 ARM64。
 
-## 上游基线
+## 统一源码基线
 
-- **基线来源**：上游官方 [opengnb/opengnb](https://github.com/opengnb/opengnb) **v1.6.9**（commit `e6f876e`，位于 `third_party/opengnb/`）
-- **最小侵入原则**：仅在 `third_party/opengnb/src/gnb_tun_drv.h` 与 `src/gnb_core.c` 增加 `#if defined(__ANDROID__)` 驱动绑定分支；Android TUN 驱动（`gnb_drv_android.c`）与 JNI 桥接（`gnb_android_jni.c`）均独立存放在 `gnb_android/app/src/main/cpp/`。
+开发工作区将 `mynet_android`、`mynet_gnb`、`mynet_agent` 放在同一父目录。配套验证过的 GNB 提交记录在 `gnb.revision`，开发默认编译兄弟仓库的当前源码。复现时先核对 `git -C ../mynet_gnb rev-parse HEAD` 和工作区状态。上游更新统一在 GNB 仓库集成。
 
-## 架构要点（Phase 1）
+- GNB 核心、UTC 策略与 Proxy 由 `../mynet_gnb` 提供。Android 的 TUN、socket 保护、智能 DNS、线程唤醒和 poll 循环在 `../mynet_gnb/mynet/platform/android/`。
+- `gnb_android/app/src/main/cpp/` 只维护 JNI、应用状态转换和最终链接。CMake 将 `gnb_core` 对象和 JNI 一起链接成 `libgnb.so`。GNB 侧 UTC 策略已编入，独立 utcd 端点尚未嵌入。
+- 编译机同步脚本将本机 GNB 的 `src/`、`libs/`、`mynet/` 传到 Android 构建目录下的 `.gnb-source/`，用 `MYNET_GNB_ROOT` 显式指定路径。此目录是临时构建输入，禁止手工维护。许可证保留在 `licenses/opengnb/`。
+
+## 架构要点
 
 - **双进程隔离**：`GnbVpnService` 运行在 `android:process=":vpn"` 独立进程内，通过 JNI 加载 `libgnb.so`，既隔离原生层 `exit()` / crash，又免除跨进程传递 `tun_fd` 与 `SCM_RIGHTS`。
 - **防路由环路**：通过 `bind_socket_if()` 钩子对所有 GNB UDPv4/UDPv6 socket 回调 `VpnService.protect(fd)`，同时在 `VpnService.Builder` 中调用 `addDisallowedApplication(packageName)` 双重兜底。
@@ -15,15 +18,16 @@ MyNet Android 客户端仓库。当前处于 **Phase 1（`gnb_android`）**，�
   - 静态配置目录（免 Root `adb push`）：`/sdcard/Android/data/club.mynet.gnb/files/conf/`（放 `node.conf`、`route.conf`、`address.conf`、`security/`）
   - 运行时目录（内部私有存储）：`/data/user/0/club.mynet.gnb/files/run/`（放 `gnb.map`、`gnb.pid`、`logs/`、`status.txt`，避免 `/sdcard` FUSE 导致 `mmap(MAP_SHARED)` 失败）
 
-## 本地构建前置要求
+## 编译机调试构建
 
 - JDK 17+
 - Android SDK（API 35）+ Android NDK（推荐 r27+，支持 16KB Page Size）+ CMake 3.22.1
 - Gradle 8.9+（或使用 Android Studio 打开 `gnb_android/`）
 
 ```bash
-cd gnb_android
-gradle assembleDebug
+# 在已同步上述三个仓库的编译机上，从 mynet_android 根目录运行
+make build
+make verify-16k APK_TO_CHECK=gnb_android/app/build/outputs/apk/debug/app-debug.apk
 # 产物：gnb_android/app/build/outputs/apk/debug/app-debug.apk
 ```
 

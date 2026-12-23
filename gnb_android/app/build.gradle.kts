@@ -47,7 +47,9 @@ android {
         externalNativeBuild {
             cmake {
                 cFlags += listOf("-DGNB_ANDROID_BUILD=1")
-                arguments += listOf("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+                val gnbRoot = System.getenv("MYNET_GNB_ROOT")
+                    ?: rootProject.file("../../mynet_gnb").canonicalPath
+                arguments += listOf("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON", "-DMYNET_GNB_ROOT=$gnbRoot")
             }
         }
     }

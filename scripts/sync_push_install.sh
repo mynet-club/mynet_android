@@ -26,6 +26,7 @@ cd "$LOCAL_REPO"
 
 echo "==> [1/3] Uploading local source -> ${BUILD_HOST}:${REMOTE_REPO} (build host is read-only)..."
 rsync -avz --delete \
+  --exclude '/.gnb-source/' \
   --exclude '.git/' \
   --exclude 'dist/' \
   --exclude '.gradle/' \
@@ -35,8 +36,10 @@ rsync -avz --delete \
   --exclude 'gnb_android/app/src/main/jniLibs/' \
   "${LOCAL_REPO}/" "${BUILD_HOST}:${REMOTE_REPO}/"
 
+sh scripts/sync_gnb.sh "$BUILD_HOST" "$REMOTE_REPO"
+
 echo "==> [2/3] Building & verifying 16KB alignment on ${BUILD_HOST}..."
-ssh "${BUILD_HOST}" "cd ${REMOTE_REPO} && make dist"
+ssh "${BUILD_HOST}" "cd ${REMOTE_REPO} && MYNET_GNB_ROOT=${REMOTE_REPO}/.gnb-source make dist"
 
 echo "==> [3/3] Downloading verified APK -> ${LOCAL_APK}..."
 mkdir -p "${LOCAL_REPO}/dist"

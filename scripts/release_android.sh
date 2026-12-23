@@ -23,6 +23,7 @@ APK_NAME="mynet_android_android_arm64_v$VERSION.apk"
 cd "$LOCAL_REPO"
 echo "==> [1/3] 上传源码 → $BUILD_HOST:${REMOTE_REPO}（发版机只编译，不改源码）"
 rsync -az --delete \
+  --exclude '/.gnb-source/' \
   --exclude '.git/' \
   --exclude 'dist/' \
   --exclude '.gradle/' \
@@ -32,8 +33,10 @@ rsync -az --delete \
   --exclude 'gnb_android/app/src/main/jniLibs/' \
   "$LOCAL_REPO/" "$BUILD_HOST:$REMOTE_REPO/"
 
+sh scripts/sync_gnb.sh "$BUILD_HOST" "$REMOTE_REPO"
+
 echo "==> [2/3] 发版机构建 + 签名 + 打包（${VERSION}）"
-ssh "$BUILD_HOST" "set -e; cd $REMOTE_REPO; sh scripts/release_build.sh $VERSION; sh scripts/release_package.sh $REMOTE_OUT $VERSION"
+ssh "$BUILD_HOST" "set -e; cd $REMOTE_REPO; export MYNET_GNB_ROOT=$REMOTE_REPO/.gnb-source; sh scripts/release_build.sh $VERSION; sh scripts/release_package.sh $REMOTE_OUT $VERSION"
 
 if [ "$PULL" = 1 ]; then
   echo "==> [3/3] 拉回构建产物 → $LOCAL_OUT"

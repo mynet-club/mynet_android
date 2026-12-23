@@ -1,5 +1,5 @@
 /*
- * JNI bridge for OpenGNB 1.6.9 running inside Android VpnService (:vpn process)
+ * JNI bridge for MyNet GNB running inside Android VpnService (:vpn process)
  */
 
 #include <errno.h>
@@ -20,6 +20,8 @@
 #include <android/log.h>
 
 #include "gnb.h"
+#include "gnb_version.h"
+#include "gnb_android.h"
 #include "gnb_core.h"
 #include "gnb_conf_file.h"
 #include "gnb_log.h"
@@ -34,11 +36,6 @@
 /* Declared in upstream gnb_argv.c / gnb_drv_android.c */
 extern gnb_conf_t *gnb_argv(int argc, char *argv[]);
 extern gnb_pf_t *gnb_pf_mods[];
-
-typedef int (*gnb_android_protect_fn)(int fd);
-extern void gnb_android_set_tun_fd(int tun_fd);
-extern void gnb_android_set_protect_callback(gnb_android_protect_fn cb);
-extern void gnb_android_set_smart_dns(int enabled, const char *overseas_dns_ip);
 
 /* Required by upstream gnb_core.c (originally defined in src/cli/gnb.c) */
 void log_out_description(gnb_log_ctx_t *log) {
@@ -256,7 +253,7 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
     mkdir(run_dir, 0700);
     mkdir(log_dir, 0700);
 
-    LOGI("Starting OpenGNB 1.6.9: conf=%s run=%s tunFd=%d", conf_dir, run_dir, (int)tunFd);
+    LOGI("Starting " GNB_VERSION_STRING ": conf=%s run=%s tunFd=%d", conf_dir, run_dir, (int)tunFd);
 
     install_signals();
     gnb_android_set_tun_fd((int)tunFd);
