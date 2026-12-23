@@ -404,7 +404,15 @@ class GnbVpnService : VpnService() {
         GnbNative.nativeSetSmartDns(useSmartDns, overseasDns)
 
         val nativeStartBegin = SystemClock.elapsedRealtime()
-        val rc = GnbNative.nativeStart(confDir.absolutePath, runDir.absolutePath, pfd.fd)
+        // Keep a node's daemon configuration with its private GNB configuration.
+        // The embedded build rejects external directories and symbolic redirects.
+        val utcConfig = runCatching {
+            val root = File(filesDir, "mynet/conf").canonicalFile
+            val file = File(confDir, "utc/utcd.conf")
+            file.absolutePath.takeIf { file.canonicalFile == file.absoluteFile &&
+                file.toPath().startsWith(root.toPath()) }
+        }.getOrNull()
+        val rc = GnbNative.nativeStart(confDir.absolutePath, runDir.absolutePath, pfd.fd, utcConfig)
         val nativeStartMs = SystemClock.elapsedRealtime() - nativeStartBegin
         if (rc != 0) {
             val msg = "NATIVE_START_ERROR: rc=$rc"
@@ -596,6 +604,16 @@ class GnbVpnService : VpnService() {
         if (destroyed || scheduler.isShutdown) return
         statusTask = scheduler.schedule({
             if (destroyed || tunInterface !== tunnel || !GnbNative.nativeIsRunning()) return@schedule
+            if (!GnbNative.nativeUtcHealthy()) {
+                synchronized(lifecycleLock) {
+                    if (tunInterface === tunnel) {
+                        preserveErrorStatus = true
+                        writeStatus("UTCD_EXITED")
+                        stopGnb()
+                    }
+                }
+                return@schedule
+            }
             runCatching {
                 val raw = GnbNative.nativeGetStatusSummary()
                 pushStatsToAgent(raw)

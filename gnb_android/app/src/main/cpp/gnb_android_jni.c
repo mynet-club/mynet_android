@@ -2,6 +2,9 @@
  * JNI bridge for MyNet GNB running inside Android VpnService (:vpn process)
  */
 
+#ifdef MYNET_EMBED_UTCD
+#include "mynet/utcd_embedded.h"
+#endif
 #include <errno.h>
 #include <getopt.h>
 #include <pthread.h>
@@ -24,6 +27,9 @@
 #include "gnb_android.h"
 #include "mynet_smart_dns.h"
 #include "gnb_core.h"
+#ifdef MYNET_EMBED_UTCD
+#include "gnb_utc_service.h"
+#endif
 #include "gnb_conf_file.h"
 #include "gnb_log.h"
 #include "gnb_address.h"
@@ -219,7 +225,7 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
         jclass clazz,
         jstring jConfDir,
         jstring jRunDir,
-        jint tunFd) {
+        jint tunFd, jstring jUtcConfig) {
     pthread_once(&g_loop_wake_once, init_loop_wake_cond);
     int64_t start_ms = monotonic_now_ms();
     pthread_mutex_lock(&g_state_lock);
@@ -310,6 +316,27 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
         return -4;
     }
 
+#ifdef MYNET_EMBED_UTCD
+    /* Never start workers in NEVER_ENABLED mode in the embedded test build.
+     * Only the lease owner can bootstrap managed policy. */
+    int utc_rc = EACCES;
+    if (jUtcConfig && core->utc_service && core->utc_service->managed) {
+        const char *path = (*env)->GetStringUTFChars(env, jUtcConfig, NULL);
+        if (path) {
+            utc_rc = mn_utcd_start(path, jni_protect_socket);
+            (*env)->ReleaseStringUTFChars(env, jUtcConfig, path);
+        }
+    }
+    if (utc_rc) {
+        LOGE("managed UTC initialization failed rc=%d", utc_rc);
+        gnb_core_release(core);
+        gnb_android_set_tun_fd(-1);
+        pthread_mutex_unlock(&g_state_lock);
+        return -6;
+    }
+#else
+    (void)jUtcConfig;
+#endif
     gettimeofday(&core->now_timeval, NULL);
     core->now_time_sec  = (uint64_t)core->now_timeval.tv_sec;
     core->now_time_usec = (uint64_t)core->now_timeval.tv_sec * 1000000ULL +
@@ -328,6 +355,9 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
         gnb_core_release(core);
         g_gnb_core = NULL;
         gnb_android_set_tun_fd(-1);
+#ifdef MYNET_EMBED_UTCD
+        mn_utcd_stop();
+#endif
         pthread_mutex_unlock(&g_state_lock);
         return -5;
     }
@@ -379,6 +409,9 @@ Java_club_mynet_gnb_GnbNative_nativeStop(JNIEnv *env, jclass clazz, jint fd) {
         gnb_core_release(core);
     }
     g_gnb_core = NULL;
+#ifdef MYNET_EMBED_UTCD
+    mn_utcd_stop();
+#endif
     release_stopping_fd();
     LOGI("OpenGNB stopped cleanly in %lldms", (long long)(monotonic_now_ms() - stop_begin_ms));
     stop_begin_ms = 0;
@@ -551,4 +584,15 @@ Java_club_mynet_gnb_GnbNative_nativeSetSmartDns(JNIEnv *env, jclass clazz, jbool
     if (dns_ip != NULL) {
         (*env)->ReleaseStringUTFChars(env, jOverseasDns, dns_ip);
     }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_club_mynet_gnb_GnbNative_nativeUtcHealthy(JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+#ifdef MYNET_EMBED_UTCD
+    return mn_utcd_running() ? JNI_TRUE : JNI_FALSE;
+#else
+    return JNI_TRUE;
+#endif
 }

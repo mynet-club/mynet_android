@@ -19,3 +19,12 @@ target_link_options(gnb PRIVATE
 
 find_library(log-lib log)
 target_link_libraries(gnb gnb_core gnb_android_platform ${log-lib} dl)
+
+# P5 is opt-in. Imported library is packaged by AGP only for this build.
+if(MYNET_UTC_ROOT)
+    add_library(utcd SHARED IMPORTED)
+    set_target_properties(utcd PROPERTIES IMPORTED_LOCATION "${MYNET_UTC_ROOT}/lib/android/libutcd.so")
+    target_include_directories(gnb PRIVATE "${MYNET_UTC_ROOT}/include")
+    target_compile_definitions(gnb PRIVATE MYNET_EMBED_UTCD=1)
+    target_link_libraries(gnb utcd)
+endif()

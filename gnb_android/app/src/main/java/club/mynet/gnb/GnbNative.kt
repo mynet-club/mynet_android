@@ -34,7 +34,10 @@ object GnbNative {
     }
 
     @JvmStatic
-    external fun nativeStart(confDir: String, runDir: String, tunFd: Int): Int
+    external fun nativeStart(confDir: String, runDir: String, tunFd: Int, utcConfig: String?): Int
+
+    @JvmStatic
+    external fun nativeUtcHealthy(): Boolean
 
     @JvmStatic
     external fun nativeStop(detachedTunFd: Int)

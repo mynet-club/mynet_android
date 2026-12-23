@@ -1,6 +1,6 @@
 # Android UTC 终端接入评估
 
-统一基线已落地，配套 mynet_gnb 提交为 `32adebb`。Android 原生驱动位于 `mynet/platform/android/`，UTC 和 Proxy 分别位于 `mynet/utc/`、`mynet/proxy/`。ARM64 调试构建和 16 KB 对齐已通过。下文保留迁移前的源码差异与行号，utcd 嵌入和设备互通仍待实现与验证。
+统一基线已落地，配套 mynet_gnb 提交为 `2e9c4eb`。Android 原生驱动位于 `mynet/platform/android/`，UTC 和 Proxy 分别位于 `mynet/utc/`、`mynet/proxy/`。ARM64 调试构建和 16 KB 对齐已通过。真机回归与嵌入进度见 [P4 和 P5](ANDROID_P4_P5.md)。下文保留迁移前的源码差异与行号。
 
 ## 迁移前的调研范围
 
