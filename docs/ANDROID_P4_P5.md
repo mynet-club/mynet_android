@@ -52,3 +52,25 @@ ssl=obj/android/openssl-3.5.10
 ```
 
 在设备上创建独占的 0700 临时目录，将 device-test 和 APK 中的 libutcd.so 放入其中。在该目录执行 `LD_LIBRARY_PATH="$PWD" timeout 95 ./device-test "$PWD"`。无论成功或失败，结束后均删除本次创建的临时目录。
+
+## P5.2–5.5 嵌入式租约协调与验证
+
+本节取代上文 P5 第一阶段的“全部未受管启动拒绝”限制。Android f5d6dc8、Agent 7aae0de、GNB 6a3b24d（功能 f9511bc）、UTC c7551ce。长期架构约束见知识库 8c23899。仅验证一对一 utc-v2 A-D，未做公开插件或替代承载。
+
+### 接入与启动契约
+
+- 产品宿主读取当前在线节点的私有 conf/online/<node>/utc/utcd.conf。Agent 校验在线模式、租户、节点目录、开关、单个回环出口。为满足 Linux sockaddr_un 的 108 字节限制，配置里的 state_dir 必须使用 endpoint.EmbeddedStateDir(dir, tenant)，即 MYNET_HOME/u/ 加 SHA256(tenant + NUL + 节点绝对目录) 前 10 字节的小写十六进制。此前开发草稿的 utc/state 不再是备用路径。不得自动迁移其他身份的材料。运行文件在 files/run/nodes/ 下按配置目录区分，UI 状态仍在 files/run。GNB 的 utc.conf、utc.managed、状态副本及运行身份仍在节点目录。Agent 使用目录外的既有 MarkUTCManaged 历史记录。
+- VpnService 持有 TUN 与 protect 回调，JNI 拥有核心和嵌入式 utcd。创建核心后先核对历史，缺失历史恢复材料时拒绝。无受管历史且无配置的普通节点不启动 utcd。关闭特性的构建不含 libutcd.so，仍检查历史。Android 未传桌面 --utc-managed 参数，释放时 restarting=0，不写进程级热重启断言。
+- 首次 NEVER_ENABLED 只提供 boot_id、PID 和本地身份。PrepareEmbedded 获取独占锁并退役旧 bridge.status。utcd 校验材料、获取租约并建立认证桥。Agent 读取已安装的双向租约，核对对端、代次、有效期与桥状态，先记受管历史，再 bootstrap 和 reconcile。双 epoch 沿用 endpoint 的新行初值及现有行字段，由 GNB 校验持久水位。历史重启依赖本次 utc.identity 重绑，缺失配置不重建第一代。
+- 启动阶段由 JNI 在 worker 启动前轮询，等待上限 15 秒（不含原生初始化及 join）。等待时释放全局锁，停止请求推进取消代次。只有同代 APPLIED、目标 policy、POLICY_LOADED、出口及 manifest 匹配才启动 worker。运行后 GNB primary 负责加载，宿主沿用前台 2 秒、后台 10 秒状态任务调用 Tick。续租确认等待超过 5 秒在下一次 Tick 检出。GNB 独立执行有效期检查。桥失效、身份变化或承载退出触发停机，严格协调不写 DIRECT。先停核心，再 join utcd，最后释放协调锁与宿主资源。
+- 平台驱动未新增业务依赖。Agent 负责产品策略，GNB 负责执行受管映射，utcd 提供具体承载。通用扩展独立发行和其他 Transport 尚未验证。
+
+### 分层证据与缺口
+
+- 本机 make guard（UTC 无变更），GNB make -C tests check，Agent endpoint、driver UTC/Embedded、Bridge 测试通过，含 Go race 检查。覆盖旧桥、重复 writer、旧 boot、过期、错误端口、续租确认超时、停止后写入、目录重建和跨节点历史。Mac 不支持 Linux iphdr，Smart DNS 宿主测试改在 Linux 通过。
+- 隔离联测用真实 GNB service 与 Go endpoint 同进程运行，测试夹具提供租约和桥状态。首次 NEVER_ENABLED → APPLIED，同 PID 重启 IDENTITY_MISMATCH → APPLIED。没有真实签发或业务载荷。
+- Linux 隔离构建目录 p52.RoFpkwJd，NDK 27.2.12479018、API 26、固定 OpenSSL 3.5.10。UTC 配置、RTT、START 顺序、嵌入式 100 轮通过。两种 APK 通过 16KB 对齐检查。使用非调试 regression 测试变体，签名证书与原版一致。小米 25042PN24C Android 17 ARM64 原生独立测试中途 USB 断开，重跑 100 轮通过，拒绝 protect、重复启动和停止、线程/FD/信号稳定，清理测试目录。
+- 手机 10.182.236.187、Mac 10.182.236.181。测试日志明确为 UTC startup=ordinary。启用构建最终双向 ICMP 各 2/2。开发过程中三种模式建立及释放 tun0，智能分流出现 198.18.0.53，域名探测通过，Proxy 启用，TCP 和 UDP 各 8 字节请求、8 字节回包均匹配。一次智能分流前/中/后线程 49/59/54，PSS 121764/134698/120772 KiB，FDSize 均 256（容量，非打开数）。未证明长期无泄漏或代理热更新。
+- 关闭构建初测手机 0/1，重连等待 6 秒后双向各 3/3，加入历史检查后手机 0/2、Mac 1/2。未定位丢包原因。
+- 关闭构建追加同一隧道两轮并发 ICMP，首轮两个方向各 5/8，第二轮各 8/8。随后覆盖恢复 1.7.31-ui.4 (10731)，SHA256 be7c6a46f0247a245d44708171d86a2584460b11ee5a124c0bb4f21bb635d19a。UI 智能分流、未连接，未见 tun 或虚拟 DNS 残留。
+- P5.5 未通过验收。当前手机节点未启用 UTC，没有可确认的已授权 Android–Mac 配对和对应私有配置。需经现有合法交付渠道为双方提供匹配材料和可用 Edge。Android 本次接入从已配置节点开始，未移植桌面注册及材料交付入口。未获得真实 UTC 会话、两端 export 字节增量或排除原生路径的证据。受管等待中取消、异常退出、切网、换账号和换节点仍需真机验证。
