@@ -45,6 +45,9 @@ class GnbVpnService : VpnService() {
         const val ACTION_START = "start"
         const val ACTION_STOP = "stop"
         const val ACTION_RECONNECT = "reconnect"
+        @Volatile private var utcFailureNode = ""
+        fun utcFailed(node: String) = node.isNotEmpty() && utcFailureNode == node
+
         const val ACTION_STATUS = "status"
 
         @Volatile
@@ -422,6 +425,7 @@ class GnbVpnService : VpnService() {
             }
         }.getOrElse { "" }
         val rc = GnbNative.nativeStart(confDir.absolutePath, runDir.absolutePath, pfd.fd, utcConfig, epoch)
+        utcFailureNode = if (rc == -6 && !userStopped && !destroyed) spec.nodeId.toString() else ""
         val nativeStartMs = SystemClock.elapsedRealtime() - nativeStartBegin
         if (rc != 0) {
             val msg = "NATIVE_START_ERROR: rc=$rc"
@@ -617,6 +621,7 @@ class GnbVpnService : VpnService() {
                 synchronized(lifecycleLock) {
                     if (tunInterface === tunnel) {
                         preserveErrorStatus = true
+                        utcFailureNode = currentNodeId
                         writeStatus("UTC_UNAVAILABLE")
                         stopGnb()
                     }

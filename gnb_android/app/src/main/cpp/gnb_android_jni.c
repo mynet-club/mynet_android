@@ -27,7 +27,7 @@
 #include "gnb_android.h"
 #include "mynet_smart_dns.h"
 #include "gnb_core.h"
-#include "gnb_utc_service.h"
+#include "gnb_extensions.h"
 extern int agent_utc_history(const char *);
 #ifdef MYNET_EMBED_UTCD
 extern int agent_utc_prepare(const char *, const char *);
@@ -334,16 +334,16 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
 
     /* An absent node configuration is ordinary only without managed history.
      * A supplied but unusable configuration must never select native routing. */
-    int history = core->utc_service ? agent_utc_history(core->utc_service->directory) : -1;
-    int utc_rc = history || jUtcConfig || (core->utc_service && core->utc_service->managed) ? EACCES : 0;
+    gnb_utc_startup_t startup = {0};
+    int available = !gnb_extensions_utc_startup(core, jUtcConfig != NULL, &startup);
+    int history = available ? agent_utc_history(startup.directory) : -1;
+    int utc_rc = history || jUtcConfig || startup.managed ? EACCES : 0;
 #ifdef MYNET_EMBED_UTCD
-    gnb_utc_service_t *svc = core->utc_service;
-    if (jUtcConfig && svc && history >= 0 && (!history || svc->managed)) {
+    if (jUtcConfig && available && history >= 0 && (!history || startup.managed)) {
         const char *path = (*env)->GetStringUTFChars(env, jUtcConfig, NULL);
-        int prepared = path && *path ? agent_utc_prepare(svc->directory, svc->boot_id) : -4;
+        int prepared = path && *path ? agent_utc_prepare(startup.directory, startup.boot_id) : -4;
         LOGI("UTC prepare=%d history=%d", prepared, history);
         if (!prepared) {
-            svc->require_local_export = 1;
             utc_active = 1;
             bootstrapping = 1;
             pthread_mutex_unlock(&g_state_lock);
@@ -354,11 +354,11 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
                 int64_t deadline = monotonic_now_ms() + 30000;
                 while (epoch == atomic_load(&stop_epoch) && mn_utcd_running() && monotonic_now_ms() < deadline) {
                     /* No GNB workers yet. Transfer polling to primary only on ACK. */
-                    gnb_utc_service_poll(svc);
+                    gnb_extensions_tick(core);
+                    if (gnb_extensions_utc_startup(core, 0, &startup)) break;
                     int tick = agent_utc_tick(mn_utcd_running());
-                    if (tick != last) { LOGI("UTC tick=%d policy=%s", tick, svc->reason); last = tick; }
-                    if (tick == 1 && svc->managed &&
-                        !svc->fault && !strcmp(svc->reason, "APPLIED") && mn_utcd_running()) {
+                    if (tick != last) { LOGI("UTC tick=%d policy=%s", tick, startup.reason); last = tick; }
+                    if (tick == 1 && startup.applied && mn_utcd_running()) {
                         utc_rc = 0;
                         break;
                     }
@@ -642,15 +642,9 @@ Java_club_mynet_gnb_GnbNative_nativeUtcHealthy(JNIEnv *env, jclass clazz) {
     pthread_mutex_lock(&g_state_lock);
     int healthy = !bootstrapping && (!utc_active || (mn_utcd_running() && agent_utc_tick(1) >= 0));
     if (healthy && utc_active && g_gnb_core && atomic_load(&g_running)) {
-        gnb_utc_table_t *table = g_gnb_core->utc_policy;
-        unsigned long long tx = 0, rx = 0;
-        pthread_mutex_lock(&table->lock);
-        for (size_t i = 0; i < table->count; ++i) {
-            tx += table->entries[i].tx_bytes;
-            rx += table->entries[i].rx_bytes;
-        }
-        pthread_mutex_unlock(&table->lock);
-        LOGI("UTC export bytes tx=%llu rx=%llu", tx, rx);
+        uint64_t tx, rx;
+        if (!gnb_extensions_utc_usage(g_gnb_core, &tx, &rx))
+            LOGI("UTC export bytes tx=%llu rx=%llu", (unsigned long long)tx, (unsigned long long)rx);
     }
     pthread_mutex_unlock(&g_state_lock);
     return healthy ? JNI_TRUE : JNI_FALSE;

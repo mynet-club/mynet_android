@@ -3548,12 +3548,18 @@ class MainActivity : AppCompatActivity() {
                         2 -> "已生效"
                         3 -> "承载已停止"
                         4 -> "正在更新状态"
-                        else -> when {
-                            File(effConf, "utc/paused").exists() -> "已暂停"
-                            !File(effConf, "utc/utcd.conf").isFile -> "未启用"
-                            rawStatus.contains("rc=-6") || rawStatus.contains("UTC_UNAVAILABLE") -> "连接失败，请检查配对、额度与证书"
-                            else -> "已配置 · 等待连接"
+                        0 -> {
+                            val local = runCatching { JSONObject(MynetAgentNative.nativeUtcSettings("local_status")) }.getOrNull()
+                            when {
+                                local == null || !local.optBoolean("ok") || local.optString("node") != st.nodeId -> "暂无节点状态"
+                                local.optString("status") == "paused" -> "已暂停"
+                                GnbVpnService.utcFailed(st.nodeId) -> "连接失败，请检查配对、额度与证书"
+                                local.optString("status") == "disabled" -> "未启用"
+                                local.optString("status") == "configured" -> "已配置 · 等待连接"
+                                else -> "配置不可用"
+                            }
                         }
+                        else -> "未启用"
                     }
                     UiSnapshot(running, reconnecting, rawStatus, st, effConf, hasConf, rawPeersJson, peersArr, region, utc)
                 } catch (_: Exception) {
