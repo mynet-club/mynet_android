@@ -1002,7 +1002,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val on = check.isChecked
                 val action = JSONObject().put("node", reply.getString("node")).put("tenant", reply.getString("tenant"))
-                    .put("peer", selected).put("enabled", on)
+                    .put("account", reply.getString("account")).put("peer", selected).put("enabled", on)
                 utcBusy = true
                 save.isEnabled = false
                 check.isEnabled = false

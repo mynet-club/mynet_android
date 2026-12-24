@@ -414,19 +414,7 @@ class GnbVpnService : VpnService() {
         GnbNative.nativeSetSmartDns(useSmartDns, overseasDns)
 
         val nativeStartBegin = SystemClock.elapsedRealtime()
-        // Keep a node's daemon configuration with its private GNB configuration.
-        // The embedded build rejects external directories and symbolic redirects.
-        val utcConfig = runCatching {
-            val root = File(filesDir, "mynet/conf").absoluteFile
-            val file = File(confDir, "utc/utcd.conf")
-            when {
-                java.nio.file.Files.notExists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) -> null
-                file.isFile && file.toPath().startsWith(root.toPath()) &&
-                    file.canonicalFile == File(root.canonicalFile, file.relativeTo(root).path) -> file.absolutePath
-                else -> "" // present but unsafe, fail closed
-            }
-        }.getOrElse { "" }
-        val rc = GnbNative.nativeStart(confDir.absolutePath, runDir.absolutePath, pfd.fd, utcConfig, epoch)
+        val rc = GnbNative.nativeStart(confDir.absolutePath, runDir.absolutePath, pfd.fd, epoch)
         utcFailureNode = if (rc == -6 && !userStopped && !destroyed) spec.nodeId.toString() else ""
         val nativeStartMs = SystemClock.elapsedRealtime() - nativeStartBegin
         if (rc != 0) {

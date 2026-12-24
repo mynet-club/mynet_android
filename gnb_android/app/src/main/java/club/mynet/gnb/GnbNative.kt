@@ -34,7 +34,7 @@ object GnbNative {
     }
 
     @JvmStatic
-    external fun nativeStart(confDir: String, runDir: String, tunFd: Int, utcConfig: String?, epoch: Long): Int
+    external fun nativeStart(confDir: String, runDir: String, tunFd: Int, epoch: Long): Int
 
     @JvmStatic
     external fun nativeStopEpoch(cancel: Boolean): Long

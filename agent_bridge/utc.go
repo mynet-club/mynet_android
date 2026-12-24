@@ -5,86 +5,70 @@ import "C"
 import (
 	"encoding/json"
 	"errors"
-	"github.com/mynet-club/mynet_agent/mynet"
-	"github.com/mynet-club/mynet_agent/mynet/driver"
-	"github.com/mynet-club/mynet_agent/mynet/utc/endpoint"
 	"os"
+	"unsafe"
+
+	"github.com/mynet-club/mynet_agent/mynet"
+	"github.com/mynet-club/mynet_agent/mynet/utc/session"
 )
 
-//export MynetUTCHistory
-func MynetUTCHistory(dir *C.char) C.int {
-	if os.Getenv("MYNET_HOME") == "" {
+var utcRuntime mynet.EmbeddedRuntime
+
+// V2 returns -1 for refusal, 0 for ordinary and 1 for a managed launch.
+// The host supplies the buffer. No Go pointer or owned string escapes.
+//
+//export MynetUTCPrepareV2
+func MynetUTCPrepareV2(dir, boot *C.char, managed, capable C.int, path *C.char, capacity C.int, gen *C.ulonglong, history *C.int) C.int {
+	if dir == nil || boot == nil || path == nil || capacity <= 0 || gen == nil || history == nil {
 		return -1
 	}
-	d := driver.GNBDriver{ConfDir: C.GoString(dir)}
-	required, err := d.EmbeddedUTCRequired()
+	*path, *gen, *history = 0, 0, 0
+	plan, err := utcRuntime.Prepare(C.GoString(dir), C.GoString(boot), managed != 0, capable != 0)
+	if plan.History {
+		*history = 1
+	}
 	if err != nil {
 		return -1
 	}
-	if required {
+	if plan.Generation == 0 {
+		return 0
+	}
+	if len(plan.ConfigPath) >= int(capacity) {
+		utcRuntime.Stop(plan.Generation)
+		return -1
+	}
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(path)), int(capacity)), plan.ConfigPath+"\x00")
+	*gen = C.ulonglong(plan.Generation)
+	return 1
+}
+
+//export MynetUTCTickV2
+func MynetUTCTickV2(gen C.ulonglong, running C.int, stage *C.int) C.int {
+	if stage == nil {
+		return -1
+	}
+	result := utcRuntime.Tick(uint64(gen), running != 0)
+	*stage = C.int(result.Stage)
+	switch result.State {
+	case session.Ready:
 		return 1
-	}
-	return 0
-}
-
-// JNI serializes all calls through the VPN lifecycle owner.
-var embedded *endpoint.EmbeddedSync
-var utcTenant, utcNode, utcDir string
-
-//export MynetUTCPrepare
-func MynetUTCPrepare(dir, boot *C.char) C.int {
-	mode, tenant, node := readActiveMode()
-	if mode != "online" || embedded != nil || tenant == "" || node == "" {
+	case session.Waiting:
+		return 0
+	default:
 		return -1
 	}
-	nodeDir := resolveNodeConfDir(node)
-	a, e1 := os.Stat(nodeDir)
-	b, e2 := os.Stat(C.GoString(dir))
-	if e1 != nil || e2 != nil || !os.SameFile(a, b) {
-		return -2
-	}
-	session, err := endpoint.PrepareEmbedded(nodeDir, tenant, C.GoString(boot))
-	if err != nil {
-		return -3
-	}
-	embedded, utcTenant, utcNode, utcDir = session, tenant, node, nodeDir
-	return 0
 }
 
-//export MynetUTCTick
-func MynetUTCTick(running C.int) C.int {
-	mode, tenant, node := readActiveMode()
-	if mode != "online" || embedded == nil || tenant != utcTenant || node != utcNode || resolveNodeConfDir(node) != utcDir {
-		return -1
-	}
-	ready, err := embedded.Tick(running != 0)
-	if err != nil {
-		return C.int(-10 - embedded.Stage)
-	}
-	if ready {
-		return 1
-	}
-	return 0
-}
-
-//export MynetUTCStop
-func MynetUTCStop() {
-	if embedded != nil {
-		embedded.Stop()
-	}
-	embedded, utcTenant, utcNode, utcDir = nil, "", "", ""
-}
+//export MynetUTCStopV2
+func MynetUTCStopV2(gen C.ulonglong) { utcRuntime.Stop(uint64(gen)) }
 
 //export MynetUTCSettings
 func MynetUTCSettings(input *C.char) *C.char {
-	mode, tenant, node := readActiveMode()
-	if mode != "online" || node == "" || tenant == "" {
+	m, err := mynet.ActiveEmbeddedUTC()
+	if err != nil {
 		return errResp("请先绑定在线节点")
 	}
-	m := mynet.EmbeddedUTC{Tenant: tenant, Node: node, Dir: resolveNodeConfDir(node), Current: func() bool {
-		a, b, c := readActiveMode()
-		return a == mode && b == tenant && c == node
-	}}
+	node, tenant := m.Node, m.Tenant
 	arg := C.GoString(input)
 	if arg == "local_status" {
 		status := m.LocalStatus()
@@ -95,13 +79,13 @@ func MynetUTCSettings(input *C.char) *C.char {
 		if e != nil {
 			return errResp(e.Error())
 		}
-		return toCJSON(map[string]any{"ok": true, "node": node, "tenant": tenant, "settings": s})
+		return toCJSON(map[string]any{"ok": true, "node": node, "tenant": tenant, "account": m.Account, "settings": s})
 	}
 	var req struct {
-		Tenant, Node, Peer string
-		Enabled            bool
+		Tenant, Node, Peer, Account string
+		Enabled                     bool
 	}
-	if json.Unmarshal([]byte(arg), &req) != nil || req.Node != node || req.Tenant != tenant {
+	if json.Unmarshal([]byte(arg), &req) != nil || req.Account != m.Account || req.Node != node || req.Tenant != tenant {
 		return errResp("节点已切换，请重新选择")
 	}
 	if e := m.Configure(req.Peer, req.Enabled); e != nil {

@@ -156,3 +156,12 @@ ssl=obj/android/openssl-3.5.10
 1. API 的 PairProvisioning::prepare/defaults 负责账号资格、额度和配对默认值。公共 Agent 的 utc_embedded.go Configure 调 provision.Client.Open，桌面 localapi/utc_topology.go 接同一客户端。配置同步与当前身份检查留在 Agent。Core/Ctrl/utcd 管策略、租约和承载，GNB 校验投影并执行出口。Android 本次仅改 VPN 生命周期与诊断。
 2. P6 先将 agent_bridge/utc.go 的会话、当前账号节点与目录检查、阶段结果封成公共运行时，向宿主返回可区分的等待、就绪和拒绝原因。GnbVpnService 仍定位 utc/utcd.conf，下一步改由 Agent 返回校验后的启动参数。异步回调绑定会话代次，停止后禁止旧写入。切账号、切节点、延迟回调、无切网健康失败、过期与吊销均做反例。
 3. Android VpnService 和 iOS Network Extension 适配 TUN、网络回调和进程生命周期。macOS、Windows、Linux 复用 mynetd，OpenWrt 复用公共控制面并适配 procd、资源与裁剪。先做相同契约测试，再分别验真机、关特性和普通节点。此次只验证 Android 和 macOS。后续按[单包批量验收交接](LUNA_P55.md)执行。
+
+### P6 公共运行时接入
+
+详见 [公共 Agent 生命周期与六端边界](../../mynet_agent/docs/EMBEDDED_RUNTIME_P6.md)。Android 基线 22efdeb，GNB 80c00fa，UTC c7551ce。API、Core、Ctrl、Relay 和 GNB 源码不变。
+
+- GnbVpnService 不再查找 utc/utcd.conf。JNI 从 GNB 读取目录、boot 和 managed，调用 Agent 决定普通、受管或拒绝。关闭 UTC 的构建也执行历史检查。受管启动先要求本机出口，再启动 utcd，30 秒内必须同时取得 Agent Ready 和 GNB APPLIED。停止、取消和启动失败按本次代次释放。
+- 私有 C 接口 MynetUTCPrepareV2 返回 -1 拒绝、0 普通、1 受管。路径写入调用方缓冲区，容量包含结尾零，容量不足释放会话并拒绝。MynetUTCTickV2 返回 -1 拒绝、0 等待、1 就绪，另传 stage。旧日志 tick=-14 在启动等待桥时对应 tick=0 stage=4，运行中失桥对应 tick=-1 stage=4。MynetUTCStopV2 只接受匹配代次。JNI 与 Go 桥必须成套重建，缺符号拒绝，不承诺跨版本 ABI。
+- 配置页面回送查询时的账号、租户和节点，旧页面不能直接提交到另一个账号。四层判断分开记录，启动状态、桥状态、策略确认和业务计数不可互相代替。后续真机回归复用 [批量验收提示词](LUNA_P55.md)，按本节更新日志断言。
+- 本轮依赖 Agent 3225c3d。Luna 同批完成 Go race、公共包六目标编译、make agent-bridge 和 UTC 开关两种 assembleDebug。首次构建的 GNB 路径和默认 NDK 不匹配，隔离配置指定只读 GNB 依赖及 NDK 27.2.12479018 后通过。两包均导出三项 V2 符号，zipalign -P 16 通过，关闭包不含 libutcd.so。记录了 LOAD 段数，未逐段确认 p_align。本轮未安装到手机或重跑生产流量，P5.5 数据只作旧版基线。

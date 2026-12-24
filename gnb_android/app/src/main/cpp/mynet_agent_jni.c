@@ -244,31 +244,31 @@ Java_club_mynet_gnb_MynetAgentNative_nativeDnsRefreshBaseline(JNIEnv *env, jclas
     return consume_cstr(env, p_dns_refresh());
 }
 
-#ifdef MYNET_EMBED_UTCD
-int agent_utc_prepare(const char *dir, const char *boot) {
+/* The ordinary build must also enforce persistent launcher history. */
+int agent_utc_prepare(const char *dir, const char *boot, int managed,
+                      char *path, int capacity, unsigned long long *gen, int *history) {
     if (!ensure_loaded()) return -1;
-    int (*prepare)(const char *, const char *) = dlsym(g_lib, "MynetUTCPrepare");
-    if (!prepare || !dlsym(g_lib, "MynetUTCTick") || !dlsym(g_lib, "MynetUTCStop")) return -1;
-    return prepare(dir, boot);
+    int (*prepare)(const char *, const char *, int, int, char *, int, unsigned long long *, int *)
+        = dlsym(g_lib, "MynetUTCPrepareV2");
+    if (!prepare) return -1;
+    int capable = 0;
+#ifdef MYNET_EMBED_UTCD
+    capable = dlsym(g_lib, "MynetUTCTickV2") && dlsym(g_lib, "MynetUTCStopV2");
+#endif
+    return prepare(dir, boot, managed, capable, path, capacity, gen, history);
 }
 
-int agent_utc_tick(int running) {
-    int (*tick)(int) = dlsym(g_lib, "MynetUTCTick");
-    return tick ? tick(running) : -1;
+#ifdef MYNET_EMBED_UTCD
+int agent_utc_tick(unsigned long long gen, int running, int *stage) {
+    int (*tick)(unsigned long long, int, int *) = dlsym(g_lib, "MynetUTCTickV2");
+    return tick ? tick(gen, running, stage) : -1;
 }
 
-void agent_utc_stop(void) {
-    fn_stop stop = dlsym(g_lib, "MynetUTCStop");
-    if (stop) stop();
+void agent_utc_stop(unsigned long long gen) {
+    void (*stop)(unsigned long long) = dlsym(g_lib, "MynetUTCStopV2");
+    if (stop) stop(gen);
 }
 #endif
-
-/* The ordinary build must also enforce persistent launcher history. */
-int agent_utc_history(const char *directory) {
-    if (!ensure_loaded()) return -1;
-    int (*history)(const char *) = dlsym(g_lib, "MynetUTCHistory");
-    return history ? history(directory) : -1;
-}
 
 JNIEXPORT jstring JNICALL
 Java_club_mynet_gnb_MynetAgentNative_nativeUtcSettings(JNIEnv *env, jclass cls, jstring input) {
