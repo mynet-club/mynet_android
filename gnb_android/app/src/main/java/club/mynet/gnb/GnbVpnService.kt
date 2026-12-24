@@ -165,6 +165,7 @@ class GnbVpnService : VpnService() {
             }
             ACTION_STOP -> {
                 userStopped = true
+                GnbNative.nativeStopEpoch(true)
                 reconnectTask?.cancel(false)
                 enqueue(action, startId) { preserveErrorStatus = false; stopGnb() }
                 START_NOT_STICKY
@@ -184,6 +185,7 @@ class GnbVpnService : VpnService() {
     override fun onRevoke() {
         Log.w(TAG, "VPN permission revoked by system")
         userStopped = true
+        GnbNative.nativeStopEpoch(true)
         reconnectTask?.cancel(false)
         enqueue(ACTION_STOP, 0) { preserveErrorStatus = false; stopGnb() }
     }
@@ -191,6 +193,7 @@ class GnbVpnService : VpnService() {
     override fun onDestroy() {
         destroyed = true
         userStopped = true
+        GnbNative.nativeStopEpoch(true)
         reconnectTask?.cancel(false)
         statusTask?.cancel(false)
         vpnExec.execute {
@@ -233,10 +236,12 @@ class GnbVpnService : VpnService() {
     }
 
     private fun establishTunnelLocked(modeOverride: GnbRouteMode?): Boolean {
+        val epoch = GnbNative.nativeStopEpoch(false)
+        if (userStopped || destroyed) return false
         val totalStart = SystemClock.elapsedRealtime()
         runCatching { MynetAgentNative.ensureStarted(this) }
         val confDir = resolveEffectiveConfDir(this)
-        val runDir = getRunDir(this)
+        val runDir = File(getRunDir(this), "nodes/" + java.util.UUID.nameUUIDFromBytes(confDir.absolutePath.toByteArray())).apply { mkdirs() }
 
         val parseStart = SystemClock.elapsedRealtime()
         val spec = try {
@@ -409,10 +414,14 @@ class GnbVpnService : VpnService() {
         val utcConfig = runCatching {
             val root = File(filesDir, "mynet/conf").canonicalFile
             val file = File(confDir, "utc/utcd.conf")
-            file.absolutePath.takeIf { file.canonicalFile == file.absoluteFile &&
-                file.toPath().startsWith(root.toPath()) }
-        }.getOrNull()
-        val rc = GnbNative.nativeStart(confDir.absolutePath, runDir.absolutePath, pfd.fd, utcConfig)
+            when {
+                java.nio.file.Files.notExists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) -> null
+                file.isFile && file.canonicalFile == file.absoluteFile &&
+                    file.toPath().startsWith(root.toPath()) -> file.absolutePath
+                else -> "" // present but unsafe, fail closed
+            }
+        }.getOrElse { "" }
+        val rc = GnbNative.nativeStart(confDir.absolutePath, runDir.absolutePath, pfd.fd, utcConfig, epoch)
         val nativeStartMs = SystemClock.elapsedRealtime() - nativeStartBegin
         if (rc != 0) {
             val msg = "NATIVE_START_ERROR: rc=$rc"
@@ -608,7 +617,7 @@ class GnbVpnService : VpnService() {
                 synchronized(lifecycleLock) {
                     if (tunInterface === tunnel) {
                         preserveErrorStatus = true
-                        writeStatus("UTCD_EXITED")
+                        writeStatus("UTC_UNAVAILABLE")
                         stopGnb()
                     }
                 }

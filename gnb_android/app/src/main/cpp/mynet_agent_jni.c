@@ -243,3 +243,29 @@ Java_club_mynet_gnb_MynetAgentNative_nativeDnsRefreshBaseline(JNIEnv *env, jclas
     if (!ensure_loaded() || !p_dns_refresh) return err_not_loaded(env);
     return consume_cstr(env, p_dns_refresh());
 }
+
+#ifdef MYNET_EMBED_UTCD
+int agent_utc_prepare(const char *dir, const char *boot) {
+    if (!ensure_loaded()) return -1;
+    int (*prepare)(const char *, const char *) = dlsym(g_lib, "MynetUTCPrepare");
+    if (!prepare || !dlsym(g_lib, "MynetUTCTick") || !dlsym(g_lib, "MynetUTCStop")) return -1;
+    return prepare(dir, boot);
+}
+
+int agent_utc_tick(int running) {
+    int (*tick)(int) = dlsym(g_lib, "MynetUTCTick");
+    return tick ? tick(running) : -1;
+}
+
+void agent_utc_stop(void) {
+    fn_stop stop = dlsym(g_lib, "MynetUTCStop");
+    if (stop) stop();
+}
+#endif
+
+/* The ordinary build must also enforce persistent launcher history. */
+int agent_utc_history(const char *directory) {
+    if (!ensure_loaded()) return -1;
+    int (*history)(const char *) = dlsym(g_lib, "MynetUTCHistory");
+    return history ? history(directory) : -1;
+}
