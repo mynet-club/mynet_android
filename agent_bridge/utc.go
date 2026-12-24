@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"unsafe"
 
 	"github.com/mynet-club/mynet_agent/mynet"
@@ -13,6 +14,33 @@ import (
 )
 
 var utcRuntime mynet.EmbeddedRuntime
+
+// GNB resolves the Android app home with realpath. Keep the Agent spelling
+// for its identity and state hashes. Only the home prefix may differ.
+func agentLaunchDir(home, dir string) string {
+	if !filepath.IsAbs(home) || filepath.Clean(home) != home || filepath.Clean(dir) != dir {
+		return dir
+	}
+	root, err := filepath.EvalSymlinks(home)
+	if err != nil || root == home {
+		return dir
+	}
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel != filepath.Join("conf", "online", filepath.Base(dir)) {
+		return dir
+	}
+	candidate := filepath.Join(home, rel)
+	canonical, err := filepath.EvalSymlinks(candidate)
+	if err != nil || canonical != dir {
+		return dir
+	}
+	a, e := os.Stat(candidate)
+	b, f := os.Stat(dir)
+	if e != nil || f != nil || !a.IsDir() || !os.SameFile(a, b) {
+		return dir
+	}
+	return candidate
+}
 
 // V2 returns -1 for refusal, 0 for ordinary and 1 for a managed launch.
 // The host supplies the buffer. No Go pointer or owned string escapes.
@@ -23,7 +51,7 @@ func MynetUTCPrepareV2(dir, boot *C.char, managed, capable C.int, path *C.char, 
 		return -1
 	}
 	*path, *gen, *history = 0, 0, 0
-	plan, err := utcRuntime.Prepare(C.GoString(dir), C.GoString(boot), managed != 0, capable != 0)
+	plan, err := utcRuntime.Prepare(agentLaunchDir(os.Getenv("MYNET_HOME"), C.GoString(dir)), C.GoString(boot), managed != 0, capable != 0)
 	if plan.History {
 		*history = 1
 	}

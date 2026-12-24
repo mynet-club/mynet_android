@@ -174,3 +174,12 @@ ssl=obj/android/openssl-3.5.10
 - 公共 DNS 基线与账号无关，单独使用 Agent 任务组。定时刷新可取消，手动刷新也纳入停止等待，重新启动后重新加载当前目录。DNS 规则和报文路径仍留给 P7。
 - 真机回归需观察下载中切换、同节点重新认领、停止后重启、控制面与 VPN 状态分别变化，并重新核对 UTC 双向流量。不得拿编译通过代替以上验收。
 - 2026-12-24，依赖 mynet_agent 98f79b3。Luna 批量验证通过。Bridge race 2 项，Agent 侧 race 43 项。移除迁移后未使用的导入，重新构建 make agent-bridge、UTC 开关两个 debug APK。两包均导出 MynetAgentUpdateVpnStatsV2，开启包含 libutcd.so，关闭不含。zipalign -P 16 及包内全部 arm64 SO 的各 LOAD 段 0x4000 对齐通过。未发布、未装机、未实测生产 WS。
+
+#### 2026-12-24 P6.2 真机回归与 Android 路径修复
+
+- mynet_agent 98f79b3，Android 5626463 基线。手机已有 70581、87276，辅助包只通过 config use 和 ChangeGeneration 选择已有本地节点，未走接管或重新认领。PID 8764 完成正向切换。原始回归包 4ed846d4… 在 87276 上 WS 已连、心跳正常，启动直接拒绝（launch=-1 history=1 rc=13），未进入 tick。
+- 隔离诊断包将拒绝点细分，确认 ActiveEmbeddedUTC 成功，GNB realpath 返回 /data/data 下的目录，Agent 使用 /data/user/0，两者 os.SameFile 为真，路径串不等。Android Go 桥仅在应用根解析后、conf/online/节点后缀及规范路径完全匹配、目录身份一致时还原应用路径。其他输入原样交给公共 Agent 校验。保持历史检查、账号和节点检查、状态目录派生以及策略执行边界。诊断代码和切换入口不进入产品。
+- 桥 go test -race -count=1 -v . 实际 PASS 3 项，含 TestAgentLaunchDir。签名回归包 1.7.31-p62fix，SHA256 b7761e8005254238e029d9622b984f3543bed70ee7002beee69c3732ee82e550。PID 13033 和强停重开后 14135 都从 history=1 经等待进入 stage=12 APPLIED（2239、2034 ms）。手停 224、289 ms。冷启动后停止 12 秒仍未连接，WS 已连、心跳正常，Mac 对端桥回落到 fallback，租约有效。
+- 初次 UI 自动采集报 missing UI，独立探测完成，冷启动改用已核验的断开按钮截图匹配。两轮 87276 ↔ 50630 均双向主动 ICMP 各 4/4，TCP 8192 和 UDP 1024 字节随机回显一致。Mac 对端 tcp、bridge_up、lease_valid 均正常。冷启动 10:17:33、40 基线相同，10:18:09 手机 UTC TX/RX 1228/1228 → 24712/24960，Mac 171316/148564 → 198048/172048。手机发与 Mac 收同增 23484，Mac 发比手机收多 3000（首轮多 3600）。已确认 UTC 承载，反向计数差异待按对端和报文类型核对。
+- 本轮手动同步抓到进行中提示，未取到成功版本。下载中切换、同节点重新认领、跨账号隔离、停止后旧任务落盘检查仍缺真机证据。后续用隔离账号和可控延迟响应验证，不以 VPN 停止替代 Agent 停止。
+- PID 15101 切回 70581。原 APK 1.7.31-ui.4 哈希与基线相同，智能分流未连接，Wi-Fi 开，TUN 和虚拟 DNS 残留 0。原 Mac Agent 与独立 P10 已恢复，锁、19103、两条 ESTABLISHED、START、bridge_up=1 已核验。未发布。
