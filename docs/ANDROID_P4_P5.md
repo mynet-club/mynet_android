@@ -204,3 +204,9 @@ GNB 的 src/gnb_node_worker.c 在 unifield_forwarding_notify 中按可用转发�
 
 - 复核窗口内 Mac 本地出口和手机原始入口均为 61 帧，按长度分组的数量逐项相等。手机接纳 51 帧，仅少 10 帧 300 字节的通知。窗口延长到 10:55:04 后两方向扣除通知的剩余差额仍为 0。
 - 本轮进入时 70581 已连接。10:56:17 核对原 1.7.31-ui.4 哈希、节点、智能分流、已连接界面与 TUN，Wi-Fi 开。原 Mac Agent 和独立 P10 已恢复，锁、19103、两条 ESTABLISHED、START 与 bridge_up=1 已核验。手机临时测试目录及探测文件已清理，未发布。
+
+#### 2026-12-24 P6.3 六端共享配置下载
+
+Agent fcd3b11 将 embedded.Runtime 的下载校验与桌面 daemon 统一到 mynetd/bundle.Cache。Android 无需再加下载逻辑。生产接口、身份校验、UTC 与 GNB 不变。桥接代理测试与 iOS 并行时原先争用 18096，现由系统分配回环端口，测试退出关闭服务。修复后 Android 3 个、iOS 4 个桥接 race 顶层用例并行通过。
+
+编译机生成 Android arm64 Go 桥。手机独立执行公共 embedded 测试，8 个顶层用例通过，含下载中换账号、换节点、停止后重启的 3 个子用例。旧代无新写入，临时目录已清理。此次未替换手机 APK，未重新跑生产 VPN 业务。六目标构建和下一阶段验收见 mynet_agent/docs/EMBEDDED_RUNTIME_P6.md。
