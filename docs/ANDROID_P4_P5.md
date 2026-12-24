@@ -210,3 +210,7 @@ GNB 的 src/gnb_node_worker.c 在 unifield_forwarding_notify 中按可用转发�
 Agent fcd3b11 将 embedded.Runtime 的下载校验与桌面 daemon 统一到 mynetd/bundle.Cache。Android 无需再加下载逻辑。生产接口、身份校验、UTC 与 GNB 不变。桥接代理测试与 iOS 并行时原先争用 18096，现由系统分配回环端口，测试退出关闭服务。修复后 Android 3 个、iOS 4 个桥接 race 顶层用例并行通过。
 
 编译机生成 Android arm64 Go 桥。手机独立执行公共 embedded 测试，8 个顶层用例通过，含下载中换账号、换节点、停止后重启的 3 个子用例。旧代无新写入，临时目录已清理。此次未替换手机 APK，未重新跑生产 VPN 业务。六目标构建和下一阶段验收见 mynet_agent/docs/EMBEDDED_RUNTIME_P6.md。
+
+#### 2026-12-24 P6.4 公共运行时回归
+
+Android 继续复用 embedded.Runtime 与 bundle.Cache，不启用 iOS 的进程交接适配。编译机 arm64 Go 桥构建通过，Mac 桥 race 3 项。Android 17 独立测试制品 SHA256 ce53da871b3e45f2da51cdcfe2d0f1db67e82a5a3699ef9703696d73b8d76bcb，10 个顶层用例和 5 个下载中断子例通过。32 字节处切账号、换节点、停止、同身份重认领和 A→B→A 均未改变旧文件、mtime 或 Apply 次数。后两项使用隔离共享代次夹具。另测控制权交接前心跳排队，以及模式存储切换后拒绝旧代同步和统计。未覆盖真实账号切换，未替换 APK，已清理测试目录。详见 Agent 的 EMBEDDED_RUNTIME_P6.md。
