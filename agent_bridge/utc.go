@@ -9,7 +9,6 @@ import (
 	"github.com/mynet-club/mynet_agent/mynet/driver"
 	"github.com/mynet-club/mynet_agent/mynet/utc/endpoint"
 	"os"
-	"path/filepath"
 )
 
 //export MynetUTCHistory
@@ -82,22 +81,13 @@ func MynetUTCSettings(input *C.char) *C.char {
 	if mode != "online" || node == "" || tenant == "" {
 		return errResp("请先绑定在线节点")
 	}
-	m := mynet.MobileUTC{Tenant: tenant, Node: node, Dir: resolveNodeConfDir(node), Current: func() bool {
+	m := mynet.EmbeddedUTC{Tenant: tenant, Node: node, Dir: resolveNodeConfDir(node), Current: func() bool {
 		a, b, c := readActiveMode()
 		return a == mode && b == tenant && c == node
 	}}
 	arg := C.GoString(input)
 	if arg == "local_status" {
-		status := "disabled"
-		conf := filepath.Join(m.Dir, "utc", "utcd.conf")
-		if _, err := os.Lstat(conf); err == nil {
-			status = "configured"
-			if !endpoint.EmbeddedEnabled(os.Getenv("MYNET_HOME"), conf) {
-				status = "paused"
-			}
-		} else if !os.IsNotExist(err) {
-			status = "unavailable"
-		}
+		status := m.LocalStatus()
 		return toCJSON(map[string]any{"ok": m.Current(), "node": node, "status": status})
 	}
 	if arg == "" {
