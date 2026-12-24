@@ -24,7 +24,22 @@ case "$MAJOR$MINOR$PATCH" in
   *[!0-9]*) echo "✗ 版本号必须形如 1.7.0（得到 ${VERSION}）" >&2; exit 2 ;;
 esac
 MINOR=${MINOR:-0}; PATCH=${PATCH:-0}
-VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+BASE_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+if [ -n "${MYNET_ANDROID_VERSION_CODE:-}" ]; then
+  VERSION_CODE="$MYNET_ANDROID_VERSION_CODE"
+  case "$VERSION_CODE" in
+    ''|*[!0-9]*) echo "✗ MYNET_ANDROID_VERSION_CODE 必须为正整数: $VERSION_CODE" >&2; exit 2 ;;
+  esac
+  if [ "$VERSION_CODE" -lt "$BASE_CODE" ]; then
+    echo "✗ MYNET_ANDROID_VERSION_CODE=$VERSION_CODE 低于基础版本码 $BASE_CODE" >&2
+    exit 2
+  fi
+else
+  VERSION_CODE="$BASE_CODE"
+  case "$VERSION" in
+    *-*) echo "⚠ 预发布版本 $VERSION 未指定 MYNET_ANDROID_VERSION_CODE，默认沿用 $VERSION_CODE（可能与已有候选冲突）" >&2 ;;
+  esac
+fi
 
 [ -f "$PROPS" ] || {
   echo "✗ 缺少签名材料：$PROPS" >&2
