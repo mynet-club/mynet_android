@@ -1,14 +1,9 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"github.com/mynet-club/mynet_agent/shared/utils"
-	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/mynet-club/mynet_agent/mynet"
@@ -17,9 +12,9 @@ import (
 	"github.com/mynet-club/mynet_agent/mynetd/localapi"
 	"github.com/mynet-club/mynet_agent/shared/config"
 	"github.com/mynet-club/mynet_agent/shared/creds"
-	"github.com/mynet-club/mynet_agent/shared/domain"
 	"github.com/mynet-club/mynet_agent/shared/logger"
 	"github.com/mynet-club/mynet_agent/shared/proxysync"
+	"github.com/mynet-club/mynet_agent/shared/utils"
 )
 
 type mobileAgent struct {
@@ -38,28 +33,10 @@ func writeGatewaysJSON(home string, gateways []string) error {
 }
 
 func writeAndroidProxyConf() error {
-	nodeID := embedded.ActiveNode()
-	if nodeID == "" {
-		return nil
-	}
-	confDir, _ := utils.NodeRuntimePath(utils.NodeFormOnline, nodeID)
-	if confDir == "" {
-		return fmt.Errorf("no active node conf dir")
-	}
-	pc, err := proxysync.LoadPluginProxyConfig()
-	if err != nil {
-		// No plugin proxy config yet -> write proxy off cleanly
-		_, _, werr := mynet.ApplyProxyToGnb(confDir, nil, false)
-		return werr
-	}
-	written, warn, werr := mynet.ApplyProxyToGnb(confDir, pc, false)
-	if werr != nil {
-		return werr
-	}
-	if !written && warn != "" {
-		return fmt.Errorf("%s", warn)
-	}
-	return nil
+	return embedded.MaterializeActiveProxy(
+		func(nodeID string) (string, error) { return utils.NodeRuntimePath(utils.NodeFormOnline, nodeID) },
+		mynet.ApplyMobileProxyConfig,
+	)
 }
 
 func (a *mobileAgent) runMynet(args []string) (string, string, int) {
@@ -71,62 +48,13 @@ func (a *mobileAgent) changeIdentity(args []string, gateway string) (out, stderr
 }
 
 func (a *mobileAgent) execute(args []string) (string, string, int) {
-	// Intercept OS proxy apply on Android: materialize proxy.conf for libgnb.so hot-reload
-	if len(args) > 1 && args[0] == "proxy" && args[1] == "apply" {
-		if err := writeAndroidProxyConf(); err != nil {
-			return "", err.Error() + "\n", 1
-		}
-		return "android proxy.conf updated for libgnb.so\n", "", 0
-	}
-	// Intercept OS service commands on Android (VPN lifecycle is owned by GnbVpnService)
-	if len(args) > 0 && args[0] == "service" {
-		st := a.control.Status().VPN
-		if len(args) > 1 && args[1] == "status" {
-			if st.Running {
-				return "running\n", "", 0
-			}
-			return "stopped\n", "", 3
-		}
-		return "android vpn managed by GnbVpnService\n", "", 0
-	}
-
-	a.cliMu.Lock()
-	defer a.cliMu.Unlock()
-
-	origOut := os.Stdout
-	origErr := os.Stderr
-	rOut, wOut, err1 := os.Pipe()
-	rErr, wErr, err2 := os.Pipe()
-	if err1 != nil || err2 != nil {
-		rc := mynet.Run(args)
-		return "", "", rc
-	}
-	os.Stdout = wOut
-	os.Stderr = wErr
-
-	var outBuf, errBuf bytes.Buffer
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(&outBuf, rOut)
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(&errBuf, rErr)
-	}()
-
-	rc := mynet.Run(args)
-
-	_ = wOut.Close()
-	_ = wErr.Close()
-	os.Stdout = origOut
-	os.Stderr = origErr
-	wg.Wait()
-	_ = rOut.Close()
-	_ = rErr.Close()
-
-	return outBuf.String(), errBuf.String(), rc
+	return embedded.ExecuteCLI(args, &a.cliMu, func() bool { return a.control.Status().VPN.Running }, embedded.MobileCLIOptions{
+		PlatformLabel:    "android",
+		VPNManagerName:   "GnbVpnService",
+		ProxyUpdatedNote: "android proxy.conf updated for libgnb.so\n",
+		ApplyProxy:       writeAndroidProxyConf,
+		RunCLI:           mynet.Run,
+	})
 }
 
 func (a *mobileAgent) opsForLocalAPI(args []string) (any, error) {
@@ -156,17 +84,7 @@ func (a *mobileAgent) Start(homeDir, defaultGateway, deviceName string) error {
 	}
 	_ = writeAndroidProxyConf()
 
-	// Seed gateways.json if absent and caller supplied a default gateway；
-	// 存量文件也过一遍归一（旧版存的是 relay 基址，拨号需要 WS 拨号 URL）。
-	gwPath := filepath.Join(homeDir, "conf", "gateways.json")
-	if _, err := os.Stat(gwPath); os.IsNotExist(err) && strings.TrimSpace(defaultGateway) != "" {
-		_ = writeGatewaysJSON(homeDir, strings.Split(defaultGateway, ","))
-	} else if raw, err := os.ReadFile(gwPath); err == nil {
-		var list []string
-		if json.Unmarshal(raw, &list) == nil {
-			_ = writeGatewaysJSON(homeDir, list)
-		}
-	}
+	_ = embedded.SeedGateways(homeDir, defaultGateway, canonicalGatewayURL)
 
 	a.homeDir = homeDir
 	api := localapi.NewServer(localapi.Config{
@@ -176,24 +94,15 @@ func (a *mobileAgent) Start(homeDir, defaultGateway, deviceName string) error {
 	api.DeviceFingerprint = creds.DeviceFingerprint
 	api.ProxyLoad = config.LoadProxyIntent
 	api.ProxySave = config.SaveProxyIntent
-	api.ProxySyncPlugin = func(p *domain.ProxyPolicy) error {
-		return proxysync.SyncPluginProxyFromPolicy(p)
-	}
-	api.ProxyPluginExits = func() ([]domain.ProxyExit, int, error) {
-		pc, err := proxysync.LoadPluginProxyConfig()
-		if err != nil {
-			return nil, 0, err
-		}
-		return pc.Exits, pc.MaxExits, nil
-	}
+	api.ProxySyncPlugin = proxysync.SyncPluginProxyFromPolicy
+	api.ProxyPluginExits = proxysync.PluginExits
 	api.SaveLoginSession = func(sess localapi.LoginSession) error {
 		return a.control.Change(func() error {
 			return creds.SaveCredential(&sess)
 		})
 	}
 	api.GatewayStatus = func() map[string]any {
-		st := a.control.Status()
-		return map[string]any{"connected": st.Connected, "gateway": st.Gateway, "last_error": st.LastError}
+		return embedded.GatewayStatusMap(a.control.Status())
 	}
 	if err := api.Start(); err != nil {
 		return fmt.Errorf("start localapi: %w", err)
