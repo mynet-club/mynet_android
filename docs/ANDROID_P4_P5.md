@@ -62,7 +62,7 @@ ssl=obj/android/openssl-3.5.10
 - 产品宿主读取当前在线节点的私有 conf/online/<node>/utc/utcd.conf。Agent 校验在线模式、租户、节点目录、开关、单个回环出口。为满足 Linux sockaddr_un 的 108 字节限制，配置里的 state_dir 必须使用 endpoint.EmbeddedStateDir(dir, tenant)，即 MYNET_HOME/u/ 加 SHA256(tenant + NUL + 节点绝对目录) 前 10 字节的小写十六进制。此前开发草稿的 utc/state 不再是备用路径。不得自动迁移其他身份的材料。运行文件在 files/run/nodes/ 下按配置目录区分，UI 状态仍在 files/run。GNB 的 utc.conf、utc.managed、状态副本及运行身份仍在节点目录。Agent 使用目录外的既有 MarkUTCManaged 历史记录。
 - VpnService 持有 TUN 与 protect 回调，JNI 拥有核心和嵌入式 utcd。创建核心后先核对历史，缺失历史恢复材料时拒绝。无受管历史且无配置的普通节点不启动 utcd。关闭特性的构建不含 libutcd.so，仍检查历史。Android 未传桌面 --utc-managed 参数，释放时 restarting=0，不写进程级热重启断言。
 - 首次 NEVER_ENABLED 只提供 boot_id、PID 和本地身份。PrepareEmbedded 获取独占锁并退役旧 bridge.status。utcd 校验材料、获取租约并建立认证桥。Agent 读取已安装的双向租约，核对对端、代次、有效期与桥状态，先记受管历史，再 bootstrap 和 reconcile。双 epoch 沿用 endpoint 的新行初值及现有行字段，由 GNB 校验持久水位。历史重启依赖本次 utc.identity 重绑，缺失配置不重建第一代。
-- 启动阶段由 JNI 在 worker 启动前轮询，等待上限 15 秒（不含原生初始化及 join）。等待时释放全局锁，停止请求推进取消代次。只有同代 APPLIED、目标 policy、POLICY_LOADED、出口及 manifest 匹配才启动 worker。运行后 GNB primary 负责加载，宿主沿用前台 2 秒、后台 10 秒状态任务调用 Tick。续租确认等待超过 5 秒在下一次 Tick 检出。GNB 独立执行有效期检查。桥失效、身份变化或承载退出触发停机，严格协调不写 DIRECT。先停核心，再 join utcd，最后释放协调锁与宿主资源。
+- 启动阶段由 JNI 在 worker 启动前轮询，等待上限 30 秒（不含原生初始化及 join）。等待时释放全局锁，停止请求推进取消代次。只有同代 APPLIED、目标 policy、POLICY_LOADED、出口及 manifest 匹配才启动 worker。运行后 GNB primary 负责加载，宿主沿用前台 2 秒、后台 10 秒状态任务调用 Tick。续租确认等待超过 5 秒在下一次 Tick 检出。GNB 独立执行有效期检查。桥失效、身份变化或承载退出触发停机，严格协调不写 DIRECT。先停核心，再 join utcd，最后释放协调锁与宿主资源。
 - 平台驱动未新增业务依赖。Agent 负责产品策略，GNB 负责执行受管映射，utcd 提供具体承载。通用扩展独立发行和其他 Transport 尚未验证。
 
 ### 分层证据与缺口
@@ -73,4 +73,13 @@ ssl=obj/android/openssl-3.5.10
 - 手机 10.182.236.187、Mac 10.182.236.181。测试日志明确为 UTC startup=ordinary。启用构建最终双向 ICMP 各 2/2。开发过程中三种模式建立及释放 tun0，智能分流出现 198.18.0.53，域名探测通过，Proxy 启用，TCP 和 UDP 各 8 字节请求、8 字节回包均匹配。一次智能分流前/中/后线程 49/59/54，PSS 121764/134698/120772 KiB，FDSize 均 256（容量，非打开数）。未证明长期无泄漏或代理热更新。
 - 关闭构建初测手机 0/1，重连等待 6 秒后双向各 3/3，加入历史检查后手机 0/2、Mac 1/2。未定位丢包原因。
 - 关闭构建追加同一隧道两轮并发 ICMP，首轮两个方向各 5/8，第二轮各 8/8。随后覆盖恢复 1.7.31-ui.4 (10731)，SHA256 be7c6a46f0247a245d44708171d86a2584460b11ee5a124c0bb4f21bb635d19a。UI 智能分流、未连接，未见 tun 或虚拟 DNS 残留。
-- P5.5 未通过验收。当前手机节点未启用 UTC，没有可确认的已授权 Android–Mac 配对和对应私有配置。需经现有合法交付渠道为双方提供匹配材料和可用 Edge。Android 本次接入从已配置节点开始，未移植桌面注册及材料交付入口。未获得真实 UTC 会话、两端 export 字节增量或排除原生路径的证据。受管等待中取消、异常退出、切网、换账号和换节点仍需真机验证。
+- P5.5 开始前尚未验收。当时手机节点未启用 UTC，没有可确认的已授权 Android–Mac 配对和对应私有配置。需经现有合法交付渠道为双方提供匹配材料和可用 Edge。Android 本次接入从已配置节点开始，未移植桌面注册及材料交付入口。未获得真实 UTC 会话、两端 export 字节增量或排除原生路径的证据。受管等待中取消、异常退出、切网、换账号和换节点仍需真机验证。
+
+### P5.5 接入与真机记录（2026-12-24）
+
+- 依赖 Android c896963、Agent daa2c8c、GNB 6a3b24d、UTC c7551ce、API b5d8342（仅本地）。界面位于网络策略的「UTC 加速」，断开时勾选并选同租户已启用的一个对端。复用桌面 CSR、注册响应安装、引用文件、V3 渲染与原子写入。只更改当前节点开关。暂停保留受管历史，不能恢复为普通连接。
+- 实际入口依次为 acceleration、client-enroll、开启 acceleration、pair-requests、client-config。节点默认启用不能替代注册、双方批准、Core 同步和配对额度。手机首次注册后遇到 503，仅处理该节点待投递的启用事件后界面重试成功。Mac 通过既有同步接口保留旧对端并增加手机。双端有效但缺策略时 Core 返回 DENIED。获授权后用 PairPolicyService 新建本配对 revision 1，10 Mbps、100000000 字节，保留。
+- 匹配 START 后内层 mTLS 失败，手机 verify=19。生产注册接口仅返回服务 CA，缺少签发对端证书的节点 CA。本地 API 改为按顺序仅导出并去重公共证书，SQLite 注册测试 56 个断言通过，跳过 1 项。未部署。回归用临时构建核对原根后补齐与 Mac 相同的双 CA 公共证书，未复制节点身份，未关闭 TLS 校验。Mac 随即显示手机 tcp、bridge_up、lease_valid，尚不能单凭这些判定业务成功。
+- 首次历史标记写入后，向上 fsync 越过应用沙箱，被 Android 拒绝。再次启动 history=1、rc=13，未回退。修复后 Android 持久化到应用 home 为止。Agent、Bridge、端点测试通过，包含路径隔离、暂停、帐号变更与配对失败脱敏。Linux 签名回归包 10731 通过 zipalign -P 16，libutcd.so 的 LOAD 均为 0x4000。
+- 正常构建重试确认 history=1、rc=13，无 TUN。不能以外部标记存在而 GNB 从未发布为由自动重建。一次性恢复尚待授权。未取得同代 APPLIED、POLICY_LOADED 和双端业务计数增量，本轮不计为 UTC 双向通过。
+- 已恢复原 APK，SHA256 与上文原版一致，智能分流、未连接，无 TUN 或虚拟 DNS 残留。手机保留配对、信任包和受管历史。Mac 已恢复独立 P10，持有单实例锁，原 UDP 19103、两条 ESTABLISHED，原对端重新 START。托管配置保留新增配对。未推送或发布。
