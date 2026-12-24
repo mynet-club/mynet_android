@@ -1,5 +1,7 @@
 # Android 解耦回归与 utcd 嵌入验证
 
+> [移动端开发约束与 P5–P9 规划](../../mynet_ctl/docs/knowledge-base/spec/opengnb-extension-architecture.md)。平台独立、扩展独立、承载可替换。公共 UTC 范围仅限客户端，MyNet 受管策略继续生效。
+
 ## P4 真机对照
 
 小米 25042PN24C，Android 17，ARM64。原版 1.7.31-ui.4，测试版 1.7.31-p4，Android ce28879，GNB 2e9c4eb。沿用同一应用数据，覆盖安装后校验原版 APK 的 SHA-256。记录只保留汇总，不保存节点身份和设备日志。
