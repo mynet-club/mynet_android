@@ -3,6 +3,7 @@ package main
 import "C"
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -92,36 +93,45 @@ func MynetUTCStopV2(gen C.ulonglong) { utcRuntime.Stop(uint64(gen)) }
 
 //export MynetUTCSettings
 func MynetUTCSettings(input *C.char) *C.char {
-	m, err := mynet.ActiveEmbeddedUTC()
-	if err != nil {
-		return errResp("请先绑定在线节点")
-	}
-	node, tenant := m.Node, m.Tenant
 	arg := C.GoString(input)
 	if arg == "local_status" {
-		status := m.LocalStatus()
-		return toCJSON(map[string]any{"ok": m.Current(), "node": node, "status": status})
-	}
-	if arg == "" {
-		s, e := m.Settings()
-		if e != nil {
-			return errResp(e.Error())
+		m, err := mynet.ActiveEmbeddedUTC()
+		if err != nil {
+			return errResp("请先绑定在线节点")
 		}
-		return toCJSON(map[string]any{"ok": true, "node": node, "tenant": tenant, "account": m.Account, "settings": s})
+		status := m.LocalStatus()
+		return toCJSON(map[string]any{"ok": m.Current(), "node": m.Node, "status": status})
 	}
-	var req struct {
-		Tenant, Node, Peer, Account string
-		Enabled                     bool
-	}
-	if json.Unmarshal([]byte(arg), &req) != nil || req.Account != m.Account || req.Node != node || req.Tenant != tenant {
-		return errResp("节点已切换，请重新选择")
-	}
-	if e := m.Configure(req.Peer, req.Enabled); e != nil {
+	var resp map[string]any
+	err := globalAgent.control.WithSession(func(ctx context.Context) error {
+		m, err := mynet.ActiveEmbeddedUTCContext(ctx)
+		if err != nil {
+			return err
+		}
+		if arg == "" {
+			settings, e := m.Settings()
+			if e != nil {
+				return e
+			}
+			resp = map[string]any{"ok": true, "node": m.Node, "tenant": m.Tenant, "account": m.Account, "settings": settings}
+			return nil
+		}
+		var req mynet.UTCSettingsChange
+		if json.Unmarshal([]byte(arg), &req) != nil {
+			return errors.New("无效的 UTC 设置")
+		}
+		if e := m.ApplySettings(req); e != nil {
+			return e
+		}
+		resp = map[string]any{"ok": true}
+		return nil
+	})
+	if err != nil {
 		var pe *os.PathError
-		if errors.As(e, &pe) {
+		if errors.As(err, &pe) {
 			return errResp("无法写入节点的 UTC 配置")
 		}
-		return errResp(e.Error())
+		return errResp(err.Error())
 	}
-	return toCJSON(map[string]bool{"ok": true})
+	return toCJSON(resp)
 }

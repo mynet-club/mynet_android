@@ -214,3 +214,7 @@ Agent fcd3b11 将 embedded.Runtime 的下载校验与桌面 daemon 统一到 myn
 #### 2026-12-24 P6.4 公共运行时回归
 
 Android 继续复用 embedded.Runtime 与 bundle.Cache，不启用 iOS 的进程交接适配。编译机 arm64 Go 桥构建通过，Mac 桥 race 3 项。Android 17 独立测试制品 SHA256 ce53da871b3e45f2da51cdcfe2d0f1db67e82a5a3699ef9703696d73b8d76bcb，10 个顶层用例和 5 个下载中断子例通过。32 字节处切账号、换节点、停止、同身份重认领和 A→B→A 均未改变旧文件、mtime 或 Apply 次数。后两项使用隔离共享代次夹具。另测控制权交接前心跳排队，以及模式存储切换后拒绝旧代同步和统计。未覆盖真实账号切换，未替换 APK，已清理测试目录。详见 Agent 的 EMBEDDED_RUNTIME_P6.md。
+
+### UTC 设置操作与公共 Agent 边界
+
+MynetUTCSettings 只做入参、回参和本地状态适配。云端设置读取与变更经 embedded.Runtime.WithSession 加入当前会话，公共 Agent 负责核对账号、租户、节点、设置事务代次与网络请求取消。停止或更换会话会等待已接纳的任务退出，旧结果不可交给新会话。local_status 为只读快照。既有运行中的受管路径仍容忍同一身份的凭据轮转。本次不改变 JNI 数据面、开通资格或多对端能力。详见 mynet_agent/docs/UTC_AGENT_BOUNDARIES.md。
