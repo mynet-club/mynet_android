@@ -226,6 +226,8 @@ class GnbVpnService : VpnService() {
 
     private fun restartGnbInPlace(modeOverride: GnbRouteMode?, reason: String): Boolean = synchronized(lifecycleLock) {
         Log.i(TAG, "Reconnecting GNB in-place ($reason)...")
+        reconnectTask?.cancel(false)
+        reconnectTask = null
         isReconnecting = true
         startForegroundWithNotification("网络变化，正在重连...")
         statusTask?.cancel(false)
@@ -570,7 +572,7 @@ class GnbVpnService : VpnService() {
 
     private fun scheduleAutoReconnect(reason: String) {
         if (userStopped || destroyed) return
-        // 刚连上就自动重连没有意义：启动后 15s 内的网络回调一律忽略。
+        // 刚连上就自动重连没有意义：启动后保护期内的网络回调一律忽略。
         // 否则表现就是「显示已连接 → 立刻又重连一次」，用户会以为第一次没连上。
         if (lastStartAtMs > 0L && SystemClock.elapsedRealtime() - lastStartAtMs < AUTO_RECONNECT_GUARD_MS) {
             Log.i(TAG, "Ignoring auto reconnect $AUTO_RECONNECT_GUARD_MS ms after start ($reason)")
@@ -618,8 +620,16 @@ class GnbVpnService : VpnService() {
         statusTask = scheduler.schedule({
             if (destroyed || tunInterface !== tunnel || !GnbNative.nativeIsRunning()) return@schedule
             if (!GnbNative.nativeUtcHealthy()) {
-                synchronized(lifecycleLock) {
-                    if (tunInterface === tunnel) {
+                // Serialize with network callbacks. A failed poll can beat the
+                // debounce timer. Retire the old tunnel immediately and only
+                // consume a handover already requested for this tunnel.
+                enqueue("health_failure", 0) {
+                    if (tunInterface !== tunnel || userStopped) return@enqueue
+                    val handover = activeNetwork != null && reconnectTask?.isCancelled == false
+                    Log.w(TAG, "UTC health failed, pending handover=$handover")
+                    if (handover) {
+                        restartGnbInPlace(activeMode, "网络切换期间承载失效")
+                    } else {
                         preserveErrorStatus = true
                         utcFailureNode = currentNodeId
                         writeStatus("UTC_UNAVAILABLE")

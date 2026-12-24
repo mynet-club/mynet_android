@@ -640,7 +640,13 @@ Java_club_mynet_gnb_GnbNative_nativeUtcHealthy(JNIEnv *env, jclass clazz) {
     (void)clazz;
 #ifdef MYNET_EMBED_UTCD
     pthread_mutex_lock(&g_state_lock);
-    int healthy = !bootstrapping && (!utc_active || (mn_utcd_running() && agent_utc_tick(1) >= 0));
+    int healthy = !bootstrapping;
+    if (healthy && utc_active) {
+        int running = mn_utcd_running();
+        int tick = running ? agent_utc_tick(1) : 0;
+        healthy = running && tick >= 0;
+        if (!healthy) LOGI("UTC runtime unavailable running=%d tick=%d", running, tick);
+    }
     if (healthy && utc_active && g_gnb_core && atomic_load(&g_running)) {
         uint64_t tx, rx;
         if (!gnb_extensions_utc_usage(g_gnb_core, &tx, &rx))

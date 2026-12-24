@@ -138,3 +138,21 @@ ssl=obj/android/openssl-3.5.10
 - Mac 50630 临时运行 mynet_agent 8a9e739 的 mynetd，沿用已安装 GNB、utcd。小米用临时切换工具经正常 claim 绑定新节点 87276（10.182.236.195），换回没有测试入口的本次构建再验收。开通前无 UTC 注册。手机公共 provision.Client.Open，Mac 既有节点经通知使用公共 Config/Acceleration。选 Mac 并启用一次，自动注册、双 CA、配对、策略 revision 1、同步和启动。没有手补材料、强拉配置、人工重载或再次点击连接。
 - history=0，NEVER_ENABLED → APPLIED，OpenGNB 启动 4272 ms。Mac 新对端 tcp、bridge_up 和 lease_valid 为真。双方分别发起 TCP 8192 和 UDP 1024 字节随机数据校验成功，ICMP 各 12/12。流量探测期间 Android TX/RX 从 816/412 到 31572/31584，Mac 对端两列从 0/412 到 31172/31572，采样时间不同，未做逐字节计费对账。
 - 收尾期间手机记录停止 327 ms，随后 history=1、tick=-14、IDENTITY_MISMATCH，未观察到该次重连完成。Mac 同期切回 P10，尚未定位原因。强停测试应用后切回 70581，恢复 1.7.31-ui.4，SHA256 同前，智能分流未连接，TUN 和虚拟 DNS 残留 0。原 Mac Agent 和独立 P10 已恢复，锁、19103、START、两条 ESTABLISHED 已核验。保留业务记录。下轮保持新版 Mac 在线，独立复测停止及已有历史重连，禁止清历史、手补材料或绕过身份检查。
+
+### P5.5 已有受管节点、切网与冷启动（2026-12-24）
+
+手机 87276，Mac 50630，Agent 8a9e739 全程在线，沿用生产 API rc.9 和原配对。测试切换工具最初仍在 70581，误连一次后正常断开。经设备列表对本机已有 87276 执行普通 claim，换回普通回归包并核对 ID。未清历史、补材料或修改授权。
+
+- 上轮 PID 19529 在 09:16:41.841 正常完成停止（327 ms），无 queued stop，停止线程与状态轮询一致。09:16:43.483 adbd 记录 input tap 510 1430，随后触摸事件、43.671 queued start。该次是测试点击重新启动。原日志没记录运行中失败阶段，无法唯一确定首次停机原因或断言由 Mac 恢复 P10 引起。
+- history=1 表明必须执行受管检查。GNB gnb_utc_service.c:285 对旧投影 boot 或 PID 不匹配给出 IDENTITY_MISMATCH。Bridge utc.go:62 返回 -10-Stage，endpoint/embedded.go:141 的 -14 覆盖桥读取、新鲜度、进程存活、配对代次、租约有效期、清单摘要格式和端点匹配。两个信号独立。启动时最多等 30 秒，-14 → 0 → 1 且 APPLIED 才启动 worker。持续失败必须拒绝。PID 25892 首连 2673 ms，手停 173 ms，桥降为 0，未自行重启，同 PID 点击后 2452 ms。
+- 原版 09:23:43.161 切网排队，44.224 健康检查先执行 stopGnb，取消 1500 ms 定时任务。改为 VPN 串行队列复核隧道和停止意图，有待执行的物理网络切换时立即消费该任务，释放旧隧道并走完整启动校验。无切换仍停机。JNI 只记录运行状态与 tick。中间包一次蜂窝 APPLIED 后约 6 秒健康失败，ICMP 0/3，尚无当次 tick，不能判为蜂窝长期稳定。
+- 最终签名 regression 包 PID 29618，Wi-Fi 226 → 蜂窝 126，09:26:13.341 running=1 tick=-14，pending handover=true，旧隧道停止 1023 ms，桥 1→0→1，18.322 APPLIED，手机 ICMP 4/4。回 Wi-Fi 229 由定时任务触发，2266 ms 启动。手停 258 ms，强停应用后重开，PID 31234 手动连接 1682 ms。各轮保留 pair_gen=1、expires_at=1798161333，证明有效租约恢复，未跨到期续租或测试吊销。
+- 最终包 SHA256 8c470bdbcec400415b8257b0062b02b0793b04400cb94c48a22d3baf43cb02f6。签名、APK zipalign 通过。verify-16k 误查 debug 路径，另用 llvm-readelf 检查 regression 三库 LOAD 全部 0x4000。公共 endpoint Embedded 用例与 provision 全包 race 通过。
+- 回 Wi-Fi 后和冷启动后双向主动 ICMP 各 4/4、TCP 8192、UDP 单报文 1024 字节随机回显逐字节通过。冷启动首轮 Mac 计数采样包含之前的流量，稳定后同场复测。09:27:36–54 Android UTC TX/RX 23072/22676 → 45740/45916，Mac 对端 112152/102068 → 135392/124736，交叉增量 22668 和 23240。Mac tcp、bridge_up、lease_valid，POLICY_LOADED，策略端口 19106 对应 utcd 监听。末次手停 239 ms。
+- 经设备列表切回 70581，原 APK 1.7.31-ui.4 哈希一致，智能分流未连接，Wi-Fi 恢复，TUN 和虚拟 DNS 残留 0。原 Mac Agent 和独立 P10 已恢复，锁、19103、原桥、START 和两条 ESTABLISHED 通过。未发布。
+
+#### 四层复核和 P6 顺序
+
+1. API 的 PairProvisioning::prepare/defaults 负责账号资格、额度和配对默认值。公共 Agent 的 utc_embedded.go Configure 调 provision.Client.Open，桌面 localapi/utc_topology.go 接同一客户端。配置同步与当前身份检查留在 Agent。Core/Ctrl/utcd 管策略、租约和承载，GNB 校验投影并执行出口。Android 本次仅改 VPN 生命周期与诊断。
+2. P6 先将 agent_bridge/utc.go 的会话、当前账号节点与目录检查、阶段结果封成公共运行时，向宿主返回可区分的等待、就绪和拒绝原因。GnbVpnService 仍定位 utc/utcd.conf，下一步改由 Agent 返回校验后的启动参数。异步回调绑定会话代次，停止后禁止旧写入。切账号、切节点、延迟回调、无切网健康失败、过期与吊销均做反例。
+3. Android VpnService 和 iOS Network Extension 适配 TUN、网络回调和进程生命周期。macOS、Windows、Linux 复用 mynetd，OpenWrt 复用公共控制面并适配 procd、资源与裁剪。先做相同契约测试，再分别验真机、关特性和普通节点。此次只验证 Android 和 macOS。后续按[单包批量验收交接](LUNA_P55.md)执行。
