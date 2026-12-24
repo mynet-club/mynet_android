@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/mynet-club/mynet_agent/shared/utils"
 	"io"
 	"os"
 	"path/filepath"
@@ -33,29 +34,15 @@ type mobileAgent struct {
 var globalAgent = &mobileAgent{}
 
 func writeGatewaysJSON(home string, gateways []string) error {
-	confDir := filepath.Join(home, "conf")
-	if err := os.MkdirAll(confDir, 0o700); err != nil {
-		return err
-	}
-	var cleaned []string
-	for _, g := range gateways {
-		if norm := canonicalGatewayURL(g); norm != "" {
-			cleaned = append(cleaned, norm)
-		}
-	}
-	body, err := json.MarshalIndent(cleaned, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(confDir, "gateways.json"), append(body, '\n'), 0o644)
+	return embedded.WriteGateways(home, gateways, canonicalGatewayURL)
 }
 
 func writeAndroidProxyConf() error {
-	_, _, nodeID := readActiveMode()
+	nodeID := embedded.ActiveNode()
 	if nodeID == "" {
 		return nil
 	}
-	confDir := resolveNodeConfDir(nodeID)
+	confDir, _ := utils.NodeRuntimePath(utils.NodeFormOnline, nodeID)
 	if confDir == "" {
 		return fmt.Errorf("no active node conf dir")
 	}
@@ -76,32 +63,11 @@ func writeAndroidProxyConf() error {
 }
 
 func (a *mobileAgent) runMynet(args []string) (string, string, int) {
-	if len(args) > 0 {
-		switch args[0] {
-		case "auth", "node", "setup", "config":
-			if len(args) > 1 && (args[1] == "login" || args[1] == "logout" || args[1] == "claim" || args[1] == "use" || args[0] == "setup") {
-				out, stderr, rc, _ := a.changeIdentity(args, "")
-				return out, stderr, rc
-			}
-		}
-	}
-	return a.execute(args)
+	return embedded.RunCommand(args, a.execute, a.changeIdentity)
 }
 
 func (a *mobileAgent) changeIdentity(args []string, gateway string) (out, stderr string, rc int, generation uint64) {
-	generation, err := a.control.ChangeGeneration(func() error {
-		if gateway != "" {
-			if e := writeGatewaysJSON(a.homeDir, []string{gateway}); e != nil {
-				return e
-			}
-		}
-		out, stderr, rc = a.execute(args)
-		return nil
-	})
-	if err != nil {
-		return "", err.Error(), 1, 0
-	}
-	return
+	return embedded.ChangeIdentity(args, gateway, a.control.ChangeGeneration, func(g string) error { return writeGatewaysJSON(a.homeDir, []string{g}) }, a.execute)
 }
 
 func (a *mobileAgent) execute(args []string) (string, string, int) {
@@ -164,24 +130,7 @@ func (a *mobileAgent) execute(args []string) (string, string, int) {
 }
 
 func (a *mobileAgent) opsForLocalAPI(args []string) (any, error) {
-	stdout, stderr, rc := a.runMynet(args)
-	res := map[string]any{
-		"ok":        rc == 0,
-		"exit_code": rc,
-		"stdout":    stdout,
-		"stderr":    stderr,
-	}
-	if rc != 0 {
-		msg := strings.TrimSpace(stderr)
-		if msg == "" {
-			msg = strings.TrimSpace(stdout)
-		}
-		if msg == "" {
-			msg = fmt.Sprintf("mynet %v exited %d", args, rc)
-		}
-		return res, fmt.Errorf("%s", msg)
-	}
-	return res, nil
+	return embedded.CommandResult(args, a.runMynet)
 }
 
 func (a *mobileAgent) Start(homeDir, defaultGateway, deviceName string) error {
@@ -238,18 +187,7 @@ func (a *mobileAgent) Start(homeDir, defaultGateway, deviceName string) error {
 	}
 	api.SaveLoginSession = func(sess localapi.LoginSession) error {
 		return a.control.Change(func() error {
-			return creds.SaveCredential(&creds.Credential{
-				UserID:            sess.UserID,
-				UserEmail:         sess.UserEmail,
-				Token:             sess.Token,
-				RefreshToken:      sess.RefreshToken,
-				MachineID:         sess.MachineID,
-				DeviceFingerprint: sess.DeviceFingerprint,
-				TenantID:          sess.TenantID,
-				CreatedAt:         sess.CreatedAt,
-				AuthExpiresAt:     sess.AuthExpiresAt,
-				RefreshExpiresAt:  sess.RefreshExpiresAt,
-			})
+			return creds.SaveCredential(&sess)
 		})
 	}
 	api.GatewayStatus = func() map[string]any {
