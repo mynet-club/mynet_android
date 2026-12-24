@@ -983,11 +983,12 @@ class MainActivity : AppCompatActivity() {
             check.isEnabled = targets.isNotEmpty()
             check.isChecked = settings.optBoolean("Enabled")
             fun update() {
+                save.text = if (check.isChecked) "启用并连接" else "保存"
                 save.isEnabled = if (check.isChecked) choices.checkedRadioButtonId in targets else settings.optBoolean("Enabled")
                 hint.text = when {
                     targets.isEmpty() -> "暂无可用对端。请先在另一台设备上启用 UTC。"
                     !check.isChecked && existing.isNotEmpty() -> "暂停后仍保留受管历史，受管节点不会自动改用直连。"
-                    else -> "选择一个对端。保存后自动注册本机、申请配对并同步配置，再点一键连接。"
+                    else -> "选择一个对端。保存后自动注册本机、申请配对、同步配置并连接组网。"
                 }
             }
             choices.setOnCheckedChangeListener { _, _ -> update() }
@@ -1016,8 +1017,14 @@ class MainActivity : AppCompatActivity() {
                     dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = true
                     if (response.optBoolean("ok")) {
                         dialog.dismiss()
-                        toast(if (on) "配置已同步，请连接组网" else "UTC 已暂停")
                         refreshUi()
+                        if (!on) {
+                            toast("UTC 已暂停")
+                        } else if (!isFinishing && !isDestroyed && !checkingConfig &&
+                            !GnbNative.nativeIsRunning() && !GnbVpnService.isReconnecting &&
+                            GnbVpnService.pendingAction.isEmpty() && GnbNative.nativeUtcState() == 0) {
+                            connectToggleBtn.performClick()
+                        }
                     } else {
                         hint.text = response.optString("error")
                         save.text = "重试"

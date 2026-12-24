@@ -131,3 +131,10 @@ ssl=obj/android/openssl-3.5.10
 - 初次 Android 随机 UDP 探针使用管道，收到 671 字节，不能确认单报文完整性。改用完整文件作为单次输入后通过。普通包重连 2460 ms，公共模块重构后重新构建的无测试覆盖包重连 2525 ms，两轮双方主动发起 ICMP 各 12/12、TCP 8192 字节和 UDP 1024 字节逐字节匹配。末轮 Mac 发起阶段，Android TX/RX 11948/11712 → 22588/22596，Mac 对端 TX/RX 90723/85167 → 101607/95807，两个方向分别增加 10640 和 10884 字节。手机 313 ms 停止。
 - 真实首次开通在抽取公共包之前完成。公共包另用隔离测试证书验证缺节点 CA 拒绝、双 CA 首次注册、重复开启不重新注册，以及旧代次与策略失败。API 测试 134 项，1339 个断言，跳过 1 项。Agent 定向 race 和 Bridge 测试通过。Linux 编译机对 provision 与 localapi 执行 Go 包编译，覆盖 android/arm64、ios/arm64、darwin/arm64、windows/amd64、linux/amd64、linux/arm64、linux/mipsle。只说明公共包可编译，未验证所有客户端或 OpenWrt 固件。Android 签名及 16 KB 对齐通过。
 - 已还原原节点 70581 和 APK 1.7.31-ui.4，SHA256 同前。智能分流、未连接，TUN 和虚拟 DNS 残留为 0。Mac P10 已恢复锁、19103、原对端 START 和两条 ESTABLISHED。关闭测试 API、网关及 USB 转发，保留新增测试节点和配对。隔离 API 的租户默认值未写入生产环境。
+
+### P5.5 生产 API 与公共 Agent 首次联测（2026-12-24）
+
+- API 0.1.0-rc.9，0f5668a，部署记录 20261224_091453，制品 SHA256 716fbfb57257e3d1e81e2e8acacf07b66f3a34f8c17a3d600bbf22b1b5b8eafc。make check 共 801 项，7643 断言，跳过 3。生产 /up 200，仅本测试租户新增配对默认 10 Mbps、100000000 字节。未改 Core、Ctrl、Relay。
+- Mac 50630 临时运行 mynet_agent 8a9e739 的 mynetd，沿用已安装 GNB、utcd。小米用临时切换工具经正常 claim 绑定新节点 87276（10.182.236.195），换回没有测试入口的本次构建再验收。开通前无 UTC 注册。手机公共 provision.Client.Open，Mac 既有节点经通知使用公共 Config/Acceleration。选 Mac 并启用一次，自动注册、双 CA、配对、策略 revision 1、同步和启动。没有手补材料、强拉配置、人工重载或再次点击连接。
+- history=0，NEVER_ENABLED → APPLIED，OpenGNB 启动 4272 ms。Mac 新对端 tcp、bridge_up 和 lease_valid 为真。双方分别发起 TCP 8192 和 UDP 1024 字节随机数据校验成功，ICMP 各 12/12。流量探测期间 Android TX/RX 从 816/412 到 31572/31584，Mac 对端两列从 0/412 到 31172/31572，采样时间不同，未做逐字节计费对账。
+- 收尾期间手机记录停止 327 ms，随后 history=1、tick=-14、IDENTITY_MISMATCH，未观察到该次重连完成。Mac 同期切回 P10，尚未定位原因。强停测试应用后切回 70581，恢复 1.7.31-ui.4，SHA256 同前，智能分流未连接，TUN 和虚拟 DNS 残留 0。原 Mac Agent 和独立 P10 已恢复，锁、19103、START、两条 ESTABLISHED 已核验。保留业务记录。下轮保持新版 Mac 在线，独立复测停止及已有历史重连，禁止清历史、手补材料或绕过身份检查。
