@@ -39,6 +39,17 @@ object GnbNative {
     @JvmStatic
     external fun nativeStopEpoch(cancel: Boolean): Long
 
+    /** Build capability only. Does not acquire the runtime state lock. */
+    @JvmStatic
+    external fun nativeUtcSupported(): Boolean
+
+    const val UTC_IDLE = 0
+    const val UTC_STARTING = 1
+    const val UTC_RUNNING = 2
+    const val UTC_STOPPED = 3
+    const val UTC_BUSY = 4
+
+    /** Query only on supported builds. Unsupported builds retain -1 for compatibility. */
     @JvmStatic
     external fun nativeUtcState(): Int
 

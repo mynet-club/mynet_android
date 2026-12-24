@@ -665,6 +665,16 @@ Java_club_mynet_gnb_GnbNative_nativeUtcHealthy(JNIEnv *env, jclass clazz) {
 #endif
 }
 
+JNIEXPORT jboolean JNICALL
+Java_club_mynet_gnb_GnbNative_nativeUtcSupported(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+#ifdef MYNET_EMBED_UTCD
+    return JNI_TRUE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
 JNIEXPORT jint JNICALL
 Java_club_mynet_gnb_GnbNative_nativeUtcState(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;

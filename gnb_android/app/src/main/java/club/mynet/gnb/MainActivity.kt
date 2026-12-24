@@ -772,7 +772,7 @@ class MainActivity : AppCompatActivity() {
             }
             setOnClickListener {
                 if (utcBusy) return@setOnClickListener
-                if (GnbVpnService.pendingAction == GnbVpnService.ACTION_START && GnbNative.nativeUtcState() == 1) {
+                if (GnbVpnService.pendingAction == GnbVpnService.ACTION_START && utcStarting()) {
                     sendVpnAction(GnbVpnService.ACTION_STOP)
                     return@setOnClickListener
                 }
@@ -885,9 +885,10 @@ class MainActivity : AppCompatActivity() {
             openQuickModeDialog(prefs)
         }
         addPolicyDivider()
-        utcSummary = makePolicyRow("UTC 加速", "未启用", showChevron = true) { openUtcDialog() }
-        (utcSummary.parent as View).visibility = if (GnbNative.nativeUtcState() < 0) View.GONE else View.VISIBLE
-        if (GnbNative.nativeUtcState() >= 0) addPolicyDivider()
+        if (utcSupported) {
+            utcSummary = makePolicyRow("UTC 加速", "未启用", showChevron = true) { openUtcDialog() }
+            addPolicyDivider()
+        }
         proxyExitStatusView = makePolicyRow("代理出口", "加载中…", showChevron = true) {
             openProxyExitPicker()
         }
@@ -909,12 +910,17 @@ class MainActivity : AppCompatActivity() {
         return scroll
     }
 
-    private lateinit var utcSummary: TextView
+    private val utcSupported by lazy { GnbNative.nativeUtcSupported() }
+    private var utcSummary: TextView? = null
+
+    private fun utcIdle() = utcSupported && GnbNative.nativeUtcState() == GnbNative.UTC_IDLE
+    private fun utcStarting() = utcSupported && GnbNative.nativeUtcState() == GnbNative.UTC_STARTING
+
     private var utcBusy = false
 
     private fun openUtcDialog() {
         if (utcBusy) return
-        if (GnbNative.nativeIsRunning() || GnbNative.nativeUtcState() != 0) {
+        if (GnbNative.nativeIsRunning() || !utcIdle()) {
             toast("请先断开组网，再调整 UTC 加速")
             return
         }
@@ -996,7 +1002,7 @@ class MainActivity : AppCompatActivity() {
             update()
             save.setOnClickListener {
                 val selected = targets[choices.checkedRadioButtonId] ?: return@setOnClickListener
-                if (GnbNative.nativeIsRunning() || GnbNative.nativeUtcState() != 0) {
+                if (GnbNative.nativeIsRunning() || !utcIdle()) {
                     hint.text = "请先断开组网"
                     return@setOnClickListener
                 }
@@ -1022,7 +1028,7 @@ class MainActivity : AppCompatActivity() {
                             toast("UTC 已暂停")
                         } else if (!isFinishing && !isDestroyed && !checkingConfig &&
                             !GnbNative.nativeIsRunning() && !GnbVpnService.isReconnecting &&
-                            GnbVpnService.pendingAction.isEmpty() && GnbNative.nativeUtcState() == 0) {
+                            GnbVpnService.pendingAction.isEmpty() && utcIdle()) {
                             connectToggleBtn.performClick()
                         }
                     } else {
@@ -3550,12 +3556,12 @@ class MainActivity : AppCompatActivity() {
                     } else "[]"
                     val peersArr = if (running) runCatching { JSONArray(rawPeersJson) }.getOrNull() else null
                     val region = SplitRoutingHelper.detectRegion(appCtx)
-                    val utc = when (GnbNative.nativeUtcState()) {
-                        1 -> "等待租约与策略确认"
-                        2 -> "已生效"
-                        3 -> "承载已停止"
-                        4 -> "正在更新状态"
-                        0 -> {
+                    val utc = if (!utcSupported) "" else when (GnbNative.nativeUtcState()) {
+                        GnbNative.UTC_STARTING -> "等待租约与策略确认"
+                        GnbNative.UTC_RUNNING -> "已生效"
+                        GnbNative.UTC_STOPPED -> "承载已停止"
+                        GnbNative.UTC_BUSY -> "正在更新状态"
+                        GnbNative.UTC_IDLE -> {
                             val local = runCatching { JSONObject(MynetAgentNative.nativeUtcSettings("local_status")) }.getOrNull()
                             when {
                                 local == null || !local.optBoolean("ok") || local.optString("node") != st.nodeId -> "暂无节点状态"
@@ -3585,7 +3591,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyUiSnapshot(snap: UiSnapshot) {
-        utcSummary.text = if (utcBusy) "正在同步…" else snap.utcLabel
+        utcSummary?.text = if (utcBusy) "正在同步…" else snap.utcLabel
         val running = snap.running
         val reconnecting = snap.reconnecting
         val rawStatus = snap.rawStatus
@@ -3627,7 +3633,7 @@ class MainActivity : AppCompatActivity() {
         connectToggleBtn.isEnabled = pendingAction.isEmpty()
         if (pendingAction.isNotEmpty()) {
             showPendingAction(pendingAction)
-            if (pendingAction == GnbVpnService.ACTION_START && GnbNative.nativeUtcState() == 1) {
+            if (pendingAction == GnbVpnService.ACTION_START && utcStarting()) {
                 connectToggleBtn.text = "取消连接"
                 connectToggleBtn.isEnabled = true
             }
