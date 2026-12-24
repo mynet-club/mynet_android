@@ -165,3 +165,12 @@ ssl=obj/android/openssl-3.5.10
 - 私有 C 接口 MynetUTCPrepareV2 返回 -1 拒绝、0 普通、1 受管。路径写入调用方缓冲区，容量包含结尾零，容量不足释放会话并拒绝。MynetUTCTickV2 返回 -1 拒绝、0 等待、1 就绪，另传 stage。旧日志 tick=-14 在启动等待桥时对应 tick=0 stage=4，运行中失桥对应 tick=-1 stage=4。MynetUTCStopV2 只接受匹配代次。JNI 与 Go 桥必须成套重建，缺符号拒绝，不承诺跨版本 ABI。
 - 配置页面回送查询时的账号、租户和节点，旧页面不能直接提交到另一个账号。四层判断分开记录，启动状态、桥状态、策略确认和业务计数不可互相代替。后续真机回归复用 [批量验收提示词](LUNA_P55.md)，按本节更新日志断言。
 - 本轮依赖 Agent 3225c3d。Luna 同批完成 Go race、公共包六目标编译、make agent-bridge 和 UTC 开关两种 assembleDebug。首次构建的 GNB 路径和默认 NDK 不匹配，隔离配置指定只读 GNB 依赖及 NDK 27.2.12479018 后通过。两包均导出三项 V2 符号，zipalign -P 16 通过，关闭包不含 libutcd.so。记录了 LOAD 段数，未逐段确认 p_align。本轮未安装到手机或重跑生产流量，P5.5 数据只作旧版基线。
+
+### P6.2 节点控制面与异步任务
+
+- Agent Bridge 移除自有 WS 监督循环、节点签名 HTTP、心跳、设备上报和 bundle 下载。由 [公共 Runtime](../../mynet_agent/docs/EMBEDDED_RUNTIME_P6.md) 负责。Android 提供设备名、android、tun0、投影执行入口及本地 API 装配。代理配置、VPN 生命周期和平台网络回调仍归宿主。
+- 登录、登出、认领和网关更换进入同一个切换入口。认领后的同步绑定原代次，拉取失败报告错误，不再直接应用旧 bundle。不能将认领成功等同于配置已经可用。
+- nativeGetState 返回 generation。VpnService 为本次隧道捕获匹配的控制面代次，定时任务、停止上报通过 MynetAgentUpdateVpnStatsV2 传回。旧代上报被忽略。切换身份后需由新隧道绑定新代。与 UTC PrepareV2 的代次不可混用。更新时须成套构建 Go 桥、JNI 和 Kotlin。
+- 公共 DNS 基线与账号无关，单独使用 Agent 任务组。定时刷新可取消，手动刷新也纳入停止等待，重新启动后重新加载当前目录。DNS 规则和报文路径仍留给 P7。
+- 真机回归需观察下载中切换、同节点重新认领、停止后重启、控制面与 VPN 状态分别变化，并重新核对 UTC 双向流量。不得拿编译通过代替以上验收。
+- 2026-12-24，依赖 mynet_agent 98f79b3。Luna 批量验证通过。Bridge race 2 项，Agent 侧 race 43 项。移除迁移后未使用的导入，重新构建 make agent-bridge、UTC 开关两个 debug APK。两包均导出 MynetAgentUpdateVpnStatsV2，开启包含 libutcd.so，关闭不含。zipalign -P 16 及包内全部 arm64 SO 的各 LOAD 段 0x4000 对齐通过。未发布、未装机、未实测生产 WS。

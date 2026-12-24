@@ -17,7 +17,9 @@ import (
 
 	"github.com/mynet-club/mynet_agent/mynet"
 	"github.com/mynet-club/mynet_agent/mynetd"
+	"github.com/mynet-club/mynet_agent/mynetd/embedded"
 	"github.com/mynet-club/mynet_agent/shared/creds"
+	"github.com/mynet-club/mynet_agent/shared/utils"
 )
 
 func toCJSON(v any) *C.char {
@@ -68,10 +70,9 @@ func MynetAgentSetGateway(gatewayC *C.char) *C.char {
 	if home == "" {
 		return errResp("agent 尚未初始化")
 	}
-	if err := writeGatewaysJSON(home, []string{norm}); err != nil {
+	if err := globalAgent.control.Change(func() error { return writeGatewaysJSON(home, []string{norm}) }); err != nil {
 		return errResp(err.Error())
 	}
-	globalAgent.triggerReload()
 	return toCJSON(map[string]any{"ok": true, "gateway": norm})
 }
 
@@ -148,7 +149,7 @@ func MynetAgentClaimNode(nodeIDC *C.char) *C.char {
 	if nodeID == "" {
 		return errResp("node_id 不能为空")
 	}
-	stdout, stderr, rc := globalAgent.runMynet([]string{"node", "claim", nodeID})
+	stdout, stderr, rc, generation := globalAgent.changeIdentity([]string{"node", "claim", nodeID}, "")
 	if rc != 0 {
 		msg := strings.TrimSpace(stderr)
 		if msg == "" {
@@ -159,19 +160,9 @@ func MynetAgentClaimNode(nodeIDC *C.char) *C.char {
 	// Apply bundle & trigger WS/heartbeat reload
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	nid, confDir, updated, serr := globalAgent.syncBundleNow(ctx, true)
-	globalAgent.triggerReload()
+	nid, confDir, updated, serr := globalAgent.control.SyncGeneration(ctx, generation, true)
 	if serr != nil {
-		// Even if bundle sync had a warning, claim may have already written bundle; try local apply
-		_, _, _ = globalAgent.runMynet([]string{"apply", "--active"})
-		confDir = resolveNodeConfDir(nodeID)
-		return toCJSON(map[string]any{
-			"ok":       confDir != "",
-			"node_id":  nodeID,
-			"conf_dir": confDir,
-			"warning":  serr.Error(),
-			"output":   strings.TrimSpace(stdout),
-		})
+		return errResp("认领成功但拉取配置包失败: " + serr.Error())
 	}
 	return toCJSON(map[string]any{
 		"ok":       true,
@@ -233,14 +224,6 @@ func doClaimToken(raw string, rebuildKeys, reuseKeys bool) *C.char {
 	if reuseKeys && (nodeID == "" || rebuildKeys) {
 		return errResp("请扫描含目标节点的二维码以使用原密钥")
 	}
-	if gw != "" {
-		globalAgent.mu.Lock()
-		home := globalAgent.homeDir
-		globalAgent.mu.Unlock()
-		if home != "" {
-			_ = writeGatewaysJSON(home, []string{gw})
-		}
-	}
 	argv := []string{"node", "claim", "--token", token, "--vpn-type", "gnb"}
 	if nodeID != "" {
 		argv = append(argv, "--node", nodeID)
@@ -251,7 +234,7 @@ func doClaimToken(raw string, rebuildKeys, reuseKeys bool) *C.char {
 	if rebuildKeys {
 		argv = append(argv, "--rebuild-keys")
 	}
-	stdout, stderr, rc := globalAgent.runMynet(argv)
+	stdout, stderr, rc, generation := globalAgent.changeIdentity(argv, gw)
 	if rc == 3 {
 		msg := strings.TrimSpace(stderr)
 		if msg == "" {
@@ -274,8 +257,7 @@ func doClaimToken(raw string, rebuildKeys, reuseKeys bool) *C.char {
 	// Immediately pull bundle using the newly minted node keypair & render gnb conf
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	nid, confDir, updated, serr := globalAgent.syncBundleNow(ctx, true)
-	globalAgent.triggerReload()
+	nid, confDir, updated, serr := globalAgent.control.SyncGeneration(ctx, generation, true)
 	if serr != nil {
 		return errResp("认领成功但拉取配置包失败: " + serr.Error())
 	}
@@ -293,7 +275,7 @@ func doClaimToken(raw string, rebuildKeys, reuseKeys bool) *C.char {
 func MynetAgentSyncBundle(forceC C.int) *C.char {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	nid, confDir, updated, err := globalAgent.syncBundleNow(ctx, forceC != 0)
+	nid, confDir, updated, err := globalAgent.control.Sync(ctx, forceC != 0)
 	if err != nil {
 		return errResp(err.Error())
 	}
@@ -302,12 +284,12 @@ func MynetAgentSyncBundle(forceC C.int) *C.char {
 		"node_id":         nid,
 		"conf_dir":        confDir,
 		"updated":         updated,
-		"bundle_revision": globalAgent.bundleRev.Load(),
+		"bundle_revision": globalAgent.control.Status().BundleRevision,
 	})
 }
 
-//export MynetAgentUpdateVpnStats
-func MynetAgentUpdateVpnStats(runningC C.int, localIPC *C.char, peersOnlineC, peersTotalC C.int, rxBytesC, txBytesC C.longlong) {
+//export MynetAgentUpdateVpnStatsV2
+func MynetAgentUpdateVpnStatsV2(generation C.longlong, runningC C.int, localIPC *C.char, peersOnlineC, peersTotalC C.int, rxBytesC, txBytesC C.longlong) {
 	rx := uint64(0)
 	if rxBytesC > 0 {
 		rx = uint64(rxBytesC)
@@ -316,14 +298,8 @@ func MynetAgentUpdateVpnStats(runningC C.int, localIPC *C.char, peersOnlineC, pe
 	if txBytesC > 0 {
 		tx = uint64(txBytesC)
 	}
-	globalAgent.updateVpnStats(
-		runningC != 0,
-		strings.TrimSpace(C.GoString(localIPC)),
-		int(peersOnlineC),
-		int(peersTotalC),
-		rx,
-		tx,
-	)
+	globalAgent.control.UpdateVPN(uint64(generation), embedded.VPNStats{Running: runningC != 0, LocalIP: strings.TrimSpace(C.GoString(localIPC)), PeersOnline: int(peersOnlineC), PeersTotal: int(peersTotalC), RxBytes: rx, TxBytes: tx})
+
 }
 
 //export MynetAgentGetState
@@ -331,20 +307,16 @@ func MynetAgentGetState() *C.char {
 	mode, tenantID, nodeID := readActiveMode()
 	confDir := resolveNodeConfDir(nodeID)
 	cred := creds.LoadCredential()
-	gws := globalAgent.currentGateways()
+	gws, _, _ := utils.ResolveGateways()
 	gw := ""
 	if len(gws) > 0 {
 		gw = gws[0]
 	}
 
-	globalAgent.stateMu.RLock()
-	wsConn := globalAgent.wsConnected
-	hbOK := globalAgent.heartbeatOK
-	hbAt := globalAgent.lastHeartbeatAt
-	obsIP := globalAgent.observedIP
-	lastErr := globalAgent.lastErr
-	globalAgent.stateMu.RUnlock()
-
+	st := globalAgent.control.Status()
+	if st.Node != nodeID || st.Tenant != tenantID || (cred != nil && cred.UserID != st.Account) || (cred == nil && st.Account != "") {
+		st = embedded.Status{}
+	}
 	email := ""
 	loggedIn := false
 	if cred != nil && cred.Token != "" {
@@ -357,20 +329,21 @@ func MynetAgentGetState() *C.char {
 
 	return toCJSON(map[string]any{
 		"ok":                true,
-		"started":           globalAgent.started,
+		"started":           globalAgent.isStarted(),
 		"gateway":           gw,
-		"ws_connected":      wsConn,
+		"ws_connected":      st.Connected,
 		"logged_in":         loggedIn,
 		"email":             email,
 		"mode":              mode,
 		"tenant_id":         tenantID,
 		"node_id":           nodeID,
 		"conf_dir":          confDir,
-		"heartbeat_ok":      hbOK,
-		"last_heartbeat_at": hbAt,
-		"observed_ip":       obsIP,
-		"bundle_revision":   globalAgent.bundleRev.Load(),
-		"last_error":        lastErr,
+		"heartbeat_ok":      st.HeartbeatOK,
+		"last_heartbeat_at": st.LastHeartbeatAt,
+		"observed_ip":       st.ObservedIP,
+		"bundle_revision":   st.BundleRevision,
+		"generation":        st.Generation,
+		"last_error":        st.LastError,
 	})
 }
 

@@ -15,7 +15,7 @@ typedef char* (*fn_str1)(char *);
 typedef char* (*fn_str0)(void);
 typedef char* (*fn_login)(char *, char *, char *);
 typedef char* (*fn_sync)(int);
-typedef void  (*fn_stats)(int, char *, int, int, long long, long long);
+typedef void  (*fn_stats)(long long, int, char *, int, int, long long, long long);
 typedef int   (*fn_dns_should_proxy)(const char *);
 typedef int   (*fn_dns_query_dom)(const unsigned char *, int, unsigned char *, int);
 
@@ -60,7 +60,7 @@ static int ensure_loaded(void) {
     p_claim_reuse  = (fn_str1)dlsym(g_lib, "MynetAgentClaimTokenReuse");
     p_claim_force  = (fn_str1)dlsym(g_lib, "MynetAgentClaimTokenForce");
     p_sync_bundle  = (fn_sync)dlsym(g_lib, "MynetAgentSyncBundle");
-    p_update_stats = (fn_stats)dlsym(g_lib, "MynetAgentUpdateVpnStats");
+    p_update_stats = (fn_stats)dlsym(g_lib, "MynetAgentUpdateVpnStatsV2");
     p_get_state    = (fn_str0)dlsym(g_lib, "MynetAgentGetState");
     p_dns_should_proxy = (fn_dns_should_proxy)dlsym(g_lib, "MynetDnsShouldProxy");
     p_dns_query_dom    = (fn_dns_query_dom)dlsym(g_lib, "MynetDnsQueryDomestic");
@@ -214,12 +214,12 @@ Java_club_mynet_gnb_MynetAgentNative_nativeSyncBundle(JNIEnv *env, jclass cls, j
 JNIEXPORT void JNICALL
 Java_club_mynet_gnb_MynetAgentNative_nativeUpdateVpnStats(
     JNIEnv *env, jclass cls,
-    jboolean running, jstring jIp, jint peersOnline, jint peersTotal, jlong rxBytes, jlong txBytes
+    jlong generation, jboolean running, jstring jIp, jint peersOnline, jint peersTotal, jlong rxBytes, jlong txBytes
 ) {
     (void)cls;
     if (!ensure_loaded() || !p_update_stats) return;
     const char *ip = jIp ? (*env)->GetStringUTFChars(env, jIp, NULL) : "";
-    p_update_stats(running ? 1 : 0, (char *)ip, (int)peersOnline, (int)peersTotal, (long long)rxBytes, (long long)txBytes);
+    p_update_stats((long long)generation, running ? 1 : 0, (char *)ip, (int)peersOnline, (int)peersTotal, (long long)rxBytes, (long long)txBytes);
     if (jIp) (*env)->ReleaseStringUTFChars(env, jIp, ip);
 }
 

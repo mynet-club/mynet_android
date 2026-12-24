@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,20 +11,16 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"time"
 
 	"github.com/mynet-club/mynet_agent/mynet"
 	"github.com/mynet-club/mynet_agent/mynetd"
-	"github.com/mynet-club/mynet_agent/mynetd/commands"
+	"github.com/mynet-club/mynet_agent/mynetd/embedded"
 	"github.com/mynet-club/mynet_agent/mynetd/localapi"
-	"github.com/mynet-club/mynet_agent/mynetd/transport"
 	"github.com/mynet-club/mynet_agent/shared/config"
 	"github.com/mynet-club/mynet_agent/shared/creds"
 	"github.com/mynet-club/mynet_agent/shared/domain"
 	"github.com/mynet-club/mynet_agent/shared/logger"
 	"github.com/mynet-club/mynet_agent/shared/proxysync"
-	"github.com/mynet-club/mynet_agent/shared/utils"
 )
 
 var (
@@ -36,43 +31,12 @@ type mobileAgent struct {
 	mu      sync.Mutex
 	started bool
 	homeDir string
-	devName string
-
-	ctx    context.Context
-	cancel context.CancelFunc
-	api    *localapi.Server
-	httpC  *nodeHTTPClient
-
-	cliMu    sync.Mutex
-	reloadCh chan struct{}
-
-	// Runtime state (guarded by stateMu)
-	stateMu         sync.RWMutex
-	wsConnected     bool
-	wsGateway       string
-	lastErr         string
-	lastHeartbeatAt int64
-	heartbeatOK     bool
-	observedIP      string
-	deviceReported  string // nodeID whose deviceinfo was reported
-	bundleRev       atomic.Int64
-	hbInFlight      atomic.Bool
-
-	statsMu sync.RWMutex
-	stats   vpnStatsSnapshot
+	api     *localapi.Server
+	cliMu   sync.Mutex
+	control embedded.Runtime
 }
 
 var globalAgent = &mobileAgent{}
-
-func (a *mobileAgent) setError(err error) {
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	if err == nil {
-		a.lastErr = ""
-	} else {
-		a.lastErr = err.Error()
-	}
-}
 
 func writeGatewaysJSON(home string, gateways []string) error {
 	confDir := filepath.Join(home, "conf")
@@ -118,6 +82,35 @@ func writeAndroidProxyConf() error {
 }
 
 func (a *mobileAgent) runMynet(args []string) (string, string, int) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "auth", "node", "setup", "config":
+			if len(args) > 1 && (args[1] == "login" || args[1] == "logout" || args[1] == "claim" || args[1] == "use" || args[0] == "setup") {
+				out, stderr, rc, _ := a.changeIdentity(args, "")
+				return out, stderr, rc
+			}
+		}
+	}
+	return a.execute(args)
+}
+
+func (a *mobileAgent) changeIdentity(args []string, gateway string) (out, stderr string, rc int, generation uint64) {
+	generation, err := a.control.ChangeGeneration(func() error {
+		if gateway != "" {
+			if e := writeGatewaysJSON(a.homeDir, []string{gateway}); e != nil {
+				return e
+			}
+		}
+		out, stderr, rc = a.execute(args)
+		return nil
+	})
+	if err != nil {
+		return "", err.Error(), 1, 0
+	}
+	return
+}
+
+func (a *mobileAgent) execute(args []string) (string, string, int) {
 	// Intercept OS proxy apply on Android: materialize proxy.conf for libgnb.so hot-reload
 	if len(args) > 1 && args[0] == "proxy" && args[1] == "apply" {
 		if err := writeAndroidProxyConf(); err != nil {
@@ -127,7 +120,7 @@ func (a *mobileAgent) runMynet(args []string) (string, string, int) {
 	}
 	// Intercept OS service commands on Android (VPN lifecycle is owned by GnbVpnService)
 	if len(args) > 0 && args[0] == "service" {
-		st := a.getVpnStats()
+		st := a.control.Status().VPN
 		if len(args) > 1 && args[1] == "status" {
 			if st.Running {
 				return "running\n", "", 0
@@ -217,7 +210,6 @@ func (a *mobileAgent) Start(homeDir, defaultGateway, deviceName string) error {
 	mynet.GNBProxySupported = func() (bool, string) {
 		return true, "embedded libgnb.so (p2-route-proxy)"
 	}
-	globalSmartDNS.InitFromHome(homeDir)
 	_ = writeAndroidProxyConf()
 
 	// Seed gateways.json if absent and caller supplied a default gateway；
@@ -232,14 +224,7 @@ func (a *mobileAgent) Start(homeDir, defaultGateway, deviceName string) error {
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	a.ctx = ctx
-	a.cancel = cancel
 	a.homeDir = homeDir
-	a.devName = deviceName
-	a.httpC = newNodeHTTPClient()
-	a.reloadCh = make(chan struct{}, 4)
-
 	api := localapi.NewServer(localapi.Config{
 		Listen: mynetd.DefaultLocalAPI,
 	})
@@ -258,36 +243,40 @@ func (a *mobileAgent) Start(homeDir, defaultGateway, deviceName string) error {
 		return pc.Exits, pc.MaxExits, nil
 	}
 	api.SaveLoginSession = func(sess localapi.LoginSession) error {
-		return creds.SaveCredential(&creds.Credential{
-			UserID:            sess.UserID,
-			UserEmail:         sess.UserEmail,
-			Token:             sess.Token,
-			RefreshToken:      sess.RefreshToken,
-			MachineID:         sess.MachineID,
-			DeviceFingerprint: sess.DeviceFingerprint,
-			TenantID:          sess.TenantID,
-			CreatedAt:         sess.CreatedAt,
-			AuthExpiresAt:     sess.AuthExpiresAt,
-			RefreshExpiresAt:  sess.RefreshExpiresAt,
+		return a.control.Change(func() error {
+			return creds.SaveCredential(&creds.Credential{
+				UserID:            sess.UserID,
+				UserEmail:         sess.UserEmail,
+				Token:             sess.Token,
+				RefreshToken:      sess.RefreshToken,
+				MachineID:         sess.MachineID,
+				DeviceFingerprint: sess.DeviceFingerprint,
+				TenantID:          sess.TenantID,
+				CreatedAt:         sess.CreatedAt,
+				AuthExpiresAt:     sess.AuthExpiresAt,
+				RefreshExpiresAt:  sess.RefreshExpiresAt,
+			})
 		})
 	}
 	api.GatewayStatus = func() map[string]any {
-		a.stateMu.RLock()
-		defer a.stateMu.RUnlock()
-		return map[string]any{
-			"connected":  a.wsConnected,
-			"gateway":    a.wsGateway,
-			"last_error": a.lastErr,
-		}
+		st := a.control.Status()
+		return map[string]any{"connected": st.Connected, "gateway": st.Gateway, "last_error": st.LastError}
 	}
 	if err := api.Start(); err != nil {
-		cancel()
 		return fmt.Errorf("start localapi: %w", err)
 	}
+	err := a.control.Start(embedded.Config{DeviceName: deviceName, Platform: "android", Interface: "tun0", Apply: func() error {
+		a.cliMu.Lock()
+		defer a.cliMu.Unlock()
+		return mynet.ApplyFromActive(false)
+	}})
+	if err != nil {
+		_ = api.Close()
+		return err
+	}
+	globalSmartDNS.InitFromHome(homeDir)
 	a.api = api
 	a.started = true
-
-	go a.supervisorLoop(ctx)
 	return nil
 }
 
@@ -298,299 +287,16 @@ func (a *mobileAgent) Stop() {
 		return
 	}
 	a.started = false
-	if a.cancel != nil {
-		a.cancel()
-	}
-	if a.api != nil {
-		_ = a.api.Close()
-		a.api = nil
-	}
+	globalSmartDNS.Stop()
+	a.control.Stop()
+	_ = a.api.Close()
+	a.api = nil
 }
 
-func (a *mobileAgent) triggerReload() {
+func (a *mobileAgent) isStarted() bool {
 	a.mu.Lock()
-	ch := a.reloadCh
-	a.mu.Unlock()
-	if ch == nil {
-		return
-	}
-	select {
-	case ch <- struct{}{}:
-	default:
-	}
-}
-
-func (a *mobileAgent) currentGateways() []string {
-	gl, _, err := utils.ResolveGateways()
-	if err != nil {
-		return nil
-	}
-	return gl
-}
-
-func (a *mobileAgent) syncBundleNow(ctx context.Context, force bool) (nodeID, confDir string, updated bool, err error) {
-	gateways := a.currentGateways()
-	if len(gateways) == 0 {
-		return "", "", false, fmt.Errorf("未配置网关地址")
-	}
-	id, err := loadNodeIdentity()
-	if err != nil {
-		return "", "", false, err
-	}
-	updated, err = a.httpC.fetchBundle(ctx, id, gateways, force)
-	if err != nil {
-		return id.nodeID, "", false, err
-	}
-	confDir = resolveNodeConfDir(id.nodeID)
-	needApply := updated
-	if !needApply && confDir != "" {
-		if _, serr := os.Stat(filepath.Join(confDir, "node.conf")); serr != nil {
-			needApply = true
-		}
-	}
-	if needApply {
-		_, stderr, rc := a.runMynet([]string{"apply", "--active"})
-		if rc != 0 {
-			return id.nodeID, confDir, updated, fmt.Errorf("mynet apply --active failed (%d): %s", rc, strings.TrimSpace(stderr))
-		}
-		a.bundleRev.Add(1)
-	}
-	confDir = resolveNodeConfDir(id.nodeID)
-	return id.nodeID, confDir, updated, nil
-}
-
-func (a *mobileAgent) supervisorLoop(ctx context.Context) {
-	hbTick := time.NewTicker(30 * time.Second)
-	defer hbTick.Stop()
-
-	var wsCancel context.CancelFunc
-	var wsKey string
-
-	stopWS := func() {
-		if wsCancel != nil {
-			wsCancel()
-			wsCancel = nil
-		}
-		wsKey = ""
-		a.stateMu.Lock()
-		a.wsConnected = false
-		a.stateMu.Unlock()
-	}
-	defer stopWS()
-
-	ensureSession := func() {
-		gateways := a.currentGateways()
-		id, err := loadNodeIdentity()
-		if err != nil || len(gateways) == 0 {
-			stopWS()
-			return
-		}
-		key := id.nodeID + "@" + strings.Join(gateways, ",")
-		if key == wsKey && wsCancel != nil {
-			return
-		}
-		stopWS()
-
-		wsCtx, cancel := context.WithCancel(ctx)
-		wsCancel = cancel
-		wsKey = key
-
-		cfg := transport.DefaultConfig()
-		cfg.Gateways = gateways
-		cfg.NodeID = id.nodeID
-
-		handlers := transport.Handlers{
-			OnConnect: func(cctx context.Context) {
-				a.stateMu.Lock()
-				a.wsConnected = true
-				if len(gateways) > 0 {
-					a.wsGateway = gateways[0]
-				}
-				a.lastErr = ""
-				a.stateMu.Unlock()
-
-				// Report deviceinfo once per node
-				a.stateMu.RLock()
-				reported := a.deviceReported == id.nodeID
-				a.stateMu.RUnlock()
-				if !reported {
-					if rerr := a.httpC.reportDeviceInfo(cctx, id, gateways, a.devName); rerr == nil {
-						a.stateMu.Lock()
-						a.deviceReported = id.nodeID
-						a.stateMu.Unlock()
-					}
-				}
-				// Pull bundle on connect (ETag 304 if unchanged)
-				_, _, _, _ = a.syncBundleNow(cctx, false)
-				// Send an immediate heartbeat
-				a.sendOneHeartbeat(cctx)
-			},
-			OnEvent: func(name string, _ map[string]string) {
-				if name == "bundle_changed" || name == "config_changed" {
-					go func() {
-						bctx, bc := context.WithTimeout(ctx, 20*time.Second)
-						defer bc()
-						_, _, _, _ = a.syncBundleNow(bctx, false)
-					}()
-				}
-			},
-			OnCommand: func(_ context.Context, req commands.Request) commands.Result {
-				return commands.Result{
-					ID:    req.ID,
-					Error: "android mobile client handles tunnel lifecycle locally",
-				}
-			},
-		}
-		cli, cerr := transport.New(cfg, handlers, func(format string, args ...any) {
-			logger.Info(fmt.Sprintf(format, args...))
-		})
-		if cerr != nil {
-			a.setError(cerr)
-			stopWS()
-			return
-		}
-		go func() {
-			runErr := cli.Run(wsCtx)
-			a.stateMu.Lock()
-			a.wsConnected = false
-			a.stateMu.Unlock()
-			if runErr != nil && wsCtx.Err() == nil {
-				a.setError(fmt.Errorf("网关 WebSocket（wss）连接失败: %w", runErr))
-			}
-		}()
-	}
-
-	// 智能退避巡检：WS 已连接时 30s 轻巡检，未连接时 5s->10s->20s->30s 指数退避，
-	// 避免后台每 5s 无条件读盘。配置变更由 reloadCh 立即触发。
-	backoff := 5 * time.Second
-	retryTimer := time.NewTimer(backoff)
-	defer retryTimer.Stop()
-
-	ensureSession()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-a.reloadCh:
-			backoff = 5 * time.Second
-			ensureSession()
-			a.triggerHeartbeatAsync(ctx)
-			if !retryTimer.Stop() {
-				select {
-				case <-retryTimer.C:
-				default:
-				}
-			}
-			retryTimer.Reset(backoff)
-		case <-retryTimer.C:
-			a.stateMu.RLock()
-			connected := a.wsConnected
-			a.stateMu.RUnlock()
-			if connected && wsCancel != nil {
-				backoff = 30 * time.Second
-			} else {
-				ensureSession()
-				if backoff < 30*time.Second {
-					backoff *= 2
-					if backoff > 30*time.Second {
-						backoff = 30 * time.Second
-					}
-				}
-			}
-			retryTimer.Reset(backoff)
-		case <-hbTick.C:
-			a.triggerHeartbeatAsync(ctx)
-		}
-	}
-}
-
-func (a *mobileAgent) triggerHeartbeatAsync(ctx context.Context) {
-	if ctx == nil || ctx.Err() != nil {
-		return
-	}
-	if !a.hbInFlight.CompareAndSwap(false, true) {
-		return
-	}
-	go func() {
-		defer a.hbInFlight.Store(false)
-		hctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		a.sendOneHeartbeat(hctx)
-	}()
-}
-
-func (a *mobileAgent) sendOneHeartbeat(ctx context.Context) {
-	gateways := a.currentGateways()
-	if len(gateways) == 0 {
-		return
-	}
-	id, err := loadNodeIdentity()
-	if err != nil {
-		return
-	}
-	a.stateMu.RLock()
-	wanIP := a.observedIP
-	a.stateMu.RUnlock()
-
-	hctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	obs, err := a.httpC.sendHeartbeat(hctx, id, gateways, a.getVpnStats(), wanIP)
-	a.stateMu.Lock()
-	defer a.stateMu.Unlock()
-	if err != nil {
-		a.heartbeatOK = false
-		a.lastErr = describeHeartbeatErr(err, a.wsConnected)
-		return
-	}
-	a.heartbeatOK = true
-	a.lastHeartbeatAt = time.Now().Unix()
-	a.lastErr = ""
-	if obs != "" {
-		a.observedIP = obs
-	}
-}
-
-// describeHeartbeatErr 把底层网络错误翻成 App 能直接展示的人话。
-// 实测典型形态：当前 Wi-Fi 到网关的 TCP 443 不通 → context deadline exceeded，
-// 而在蜂窝/其它网络下同一请求正常 —— 这不是登录态或密钥问题，说清楚可省一次误判。
-func describeHeartbeatErr(err error, wsConnected bool) string {
-	msg := strings.TrimSpace(err.Error())
-	low := strings.ToLower(msg)
-	if strings.Contains(low, "context deadline exceeded") || strings.Contains(low, "i/o timeout") || strings.Contains(low, "timeout") {
-		if wsConnected {
-			return "心跳上报超时：网关 WebSocket 已连但隧道内网络异常，稍后自动重试；" + msg
-		}
-		return "网关 WebSocket（wss）未连接，HTTP relay 兜底同样超时——当前网络到 gw.mynet.club:443 不可达；切换网络后会自动重连重试；" + msg
-	}
-	return msg
-}
-
-func (a *mobileAgent) updateVpnStats(running bool, localIP string, peersOnline, peersTotal int, rxBytes, txBytes uint64) {
-	a.statsMu.Lock()
-	prevRunning := a.stats.Running
-	if running && !prevRunning {
-		a.stats.StartedAt = time.Now().Unix()
-	} else if !running {
-		a.stats.StartedAt = 0
-	}
-	a.stats.Running = running
-	a.stats.LocalIP = localIP
-	a.stats.PeersOnline = peersOnline
-	a.stats.PeersTotal = peersTotal
-	a.stats.RxBytes = rxBytes
-	a.stats.TxBytes = txBytes
-	a.statsMu.Unlock()
-
-	// Trigger immediate heartbeat on VPN state transition (start/stop), deduplicated via hbInFlight
-	if running != prevRunning && a.started {
-		a.triggerHeartbeatAsync(a.ctx)
-	}
-}
-
-func (a *mobileAgent) getVpnStats() vpnStatsSnapshot {
-	a.statsMu.RLock()
-	defer a.statsMu.RUnlock()
-	return a.stats
+	defer a.mu.Unlock()
+	return a.started
 }
 
 // parseClaimInput extracts optional gateway URL, 64-hex claim token and node id from:

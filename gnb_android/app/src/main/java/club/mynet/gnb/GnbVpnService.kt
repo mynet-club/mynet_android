@@ -99,6 +99,7 @@ class GnbVpnService : VpnService() {
         }
     }
 
+    private var controlGeneration = 0L
     private val lifecycleLock = Any()
     private var tunInterface: ParcelFileDescriptor? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -245,7 +246,8 @@ class GnbVpnService : VpnService() {
         if (userStopped || destroyed) return false
         val totalStart = SystemClock.elapsedRealtime()
         runCatching { MynetAgentNative.ensureStarted(this) }
-        val confDir = resolveEffectiveConfDir(this)
+        val control = runCatching { MynetAgentNative.getState() }.getOrNull()
+        val confDir = resolveEffectiveConfDir(this, control)
         val runDir = File(getRunDir(this), "nodes/" + java.util.UUID.nameUUIDFromBytes(confDir.absolutePath.toByteArray())).apply { mkdirs() }
 
         val parseStart = SystemClock.elapsedRealtime()
@@ -431,6 +433,7 @@ class GnbVpnService : VpnService() {
         }
         currentVirtualIp = spec.localIpv4
         currentNodeId = spec.nodeId.toString()
+        controlGeneration = control?.takeIf { it.nodeId == currentNodeId && it.confDir == confDir.absolutePath }?.generation ?: 0L
         lastStartAtMs = SystemClock.elapsedRealtime()
         autoReconnectAttempts = 0
 
@@ -475,7 +478,7 @@ class GnbVpnService : VpnService() {
         currentNodeId = ""
         isReconnecting = false
 
-        runCatching { MynetAgentNative.nativeUpdateVpnStats(false, "", 0, 0, 0L, 0L) }
+        runCatching { MynetAgentNative.nativeUpdateVpnStats(controlGeneration, false, "", 0, 0, 0L, 0L) }
         if (!preserveErrorStatus) {
             writeStatus("STOPPED")
         }
@@ -600,10 +603,10 @@ class GnbVpnService : VpnService() {
     private fun startStatusReporter() {
         statusTask?.cancel(false)
         val tunnel = tunInterface ?: return
-        scheduleNextStatusPoll(tunnel, 1000L)
+        scheduleNextStatusPoll(tunnel, controlGeneration, 1000L)
     }
 
-    private fun scheduleNextStatusPoll(tunnel: ParcelFileDescriptor, delayMs: Long) {
+    private fun scheduleNextStatusPoll(tunnel: ParcelFileDescriptor, generation: Long, delayMs: Long) {
         if (destroyed || scheduler.isShutdown) return
         statusTask = scheduler.schedule({
             if (destroyed || tunInterface !== tunnel || !GnbNative.nativeIsRunning()) return@schedule
@@ -628,17 +631,17 @@ class GnbVpnService : VpnService() {
             }
             runCatching {
                 val raw = GnbNative.nativeGetStatusSummary()
-                pushStatsToAgent(raw)
+                pushStatsToAgent(raw, generation)
                 writeStatus(formatStatus(raw))
             }
             val nextDelay = if (isUiForeground) STATUS_INTERVAL_FG_MS else STATUS_INTERVAL_BG_MS
-            scheduleNextStatusPoll(tunnel, nextDelay)
+            scheduleNextStatusPoll(tunnel, generation, nextDelay)
         }, delayMs, TimeUnit.MILLISECONDS)
     }
 
-    private fun pushStatsToAgent(raw: String) {
+    private fun pushStatsToAgent(raw: String, generation: Long) {
         if (!raw.startsWith("RUNNING")) {
-            runCatching { MynetAgentNative.nativeUpdateVpnStats(false, "", 0, 0, 0L, 0L) }
+            runCatching { MynetAgentNative.nativeUpdateVpnStats(generation, false, "", 0, 0, 0L, 0L) }
             return
         }
         val ip = REGEX_IP.find(raw)?.groupValues?.getOrNull(1) ?: ""
@@ -648,7 +651,7 @@ class GnbVpnService : VpnService() {
         val peersTotal = peersMatch?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
         val rx = REGEX_RX.find(raw)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
         val tx = REGEX_TX.find(raw)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
-        runCatching { MynetAgentNative.nativeUpdateVpnStats(true, ip, peersOnline, peersTotal, rx, tx) }
+        runCatching { MynetAgentNative.nativeUpdateVpnStats(generation, true, ip, peersOnline, peersTotal, rx, tx) }
     }
 
     private fun formatStatus(nativeSummary: String): String {

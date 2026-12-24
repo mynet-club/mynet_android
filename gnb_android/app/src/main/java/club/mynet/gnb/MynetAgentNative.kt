@@ -17,6 +17,7 @@ data class AgentState(
     val heartbeatOk: Boolean = false,
     val lastHeartbeatAt: Long = 0L,
     val observedIp: String = "",
+    val generation: Long = 0L,
     val bundleRevision: Long = 0L,
     val lastError: String = ""
 )
@@ -45,6 +46,7 @@ object MynetAgentNative {
     @JvmStatic external fun nativeClaimProbe(rawInput: String): String
     @JvmStatic external fun nativeSyncBundle(force: Boolean): String
     @JvmStatic external fun nativeUpdateVpnStats(
+        generation: Long,
         running: Boolean,
         localIp: String,
         peersOnline: Int,
@@ -93,6 +95,7 @@ object MynetAgentNative {
             heartbeatOk = obj.optBoolean("heartbeat_ok", false),
             lastHeartbeatAt = obj.optLong("last_heartbeat_at", 0L),
             observedIp = obj.optString("observed_ip", ""),
+            generation = obj.optLong("generation", 0L),
             bundleRevision = obj.optLong("bundle_revision", 0L),
             lastError = obj.optString("last_error", "")
         )
