@@ -40,6 +40,9 @@ object GnbNative {
     external fun nativeStopEpoch(cancel: Boolean): Long
 
     @JvmStatic
+    external fun nativeUtcState(): Int
+
+    @JvmStatic
     external fun nativeUtcHealthy(): Boolean
 
     @JvmStatic

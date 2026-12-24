@@ -340,7 +340,9 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
     gnb_utc_service_t *svc = core->utc_service;
     if (jUtcConfig && svc && history >= 0 && (!history || svc->managed)) {
         const char *path = (*env)->GetStringUTFChars(env, jUtcConfig, NULL);
-        if (path && *path && !agent_utc_prepare(svc->directory, svc->boot_id)) {
+        int prepared = path && *path ? agent_utc_prepare(svc->directory, svc->boot_id) : -4;
+        LOGI("UTC prepare=%d history=%d", prepared, history);
+        if (!prepared) {
             svc->require_local_export = 1;
             utc_active = 1;
             bootstrapping = 1;
@@ -348,11 +350,14 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
             utc_rc = mn_utcd_start(path, jni_protect_socket);
             if (!utc_rc) {
                 utc_rc = ETIMEDOUT;
-                int64_t deadline = monotonic_now_ms() + 15000;
+                int last = -100;
+                int64_t deadline = monotonic_now_ms() + 30000;
                 while (epoch == atomic_load(&stop_epoch) && mn_utcd_running() && monotonic_now_ms() < deadline) {
                     /* No GNB workers yet. Transfer polling to primary only on ACK. */
                     gnb_utc_service_poll(svc);
-                    if (agent_utc_tick(mn_utcd_running()) == 1 && svc->managed &&
+                    int tick = agent_utc_tick(mn_utcd_running());
+                    if (tick != last) { LOGI("UTC tick=%d policy=%s", tick, svc->reason); last = tick; }
+                    if (tick == 1 && svc->managed &&
                         !svc->fault && !strcmp(svc->reason, "APPLIED") && mn_utcd_running()) {
                         utc_rc = 0;
                         break;
@@ -372,7 +377,7 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
 #ifdef MYNET_EMBED_UTCD
         if (utc_active) { mn_utcd_stop(); agent_utc_stop(); utc_active = 0; }
 #endif
-        LOGE("managed UTC initialization failed rc=%d", utc_rc);
+        LOGE("managed UTC initialization failed rc=%d history=%d", utc_rc, history);
         gnb_core_release(core);
         gnb_android_set_tun_fd(-1);
         pthread_mutex_unlock(&g_state_lock);
@@ -651,5 +656,19 @@ Java_club_mynet_gnb_GnbNative_nativeUtcHealthy(JNIEnv *env, jclass clazz) {
     return healthy ? JNI_TRUE : JNI_FALSE;
 #else
     return JNI_TRUE;
+#endif
+}
+
+JNIEXPORT jint JNICALL
+Java_club_mynet_gnb_GnbNative_nativeUtcState(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+#ifdef MYNET_EMBED_UTCD
+    if (pthread_mutex_trylock(&g_state_lock)) return 4;
+    int state = !utc_active ? 0 : bootstrapping ? 1 :
+        (atomic_load(&g_running) && mn_utcd_running() ? 2 : 3);
+    pthread_mutex_unlock(&g_state_lock);
+    return state;
+#else
+    return -1;
 #endif
 }

@@ -269,3 +269,16 @@ int agent_utc_history(const char *directory) {
     int (*history)(const char *) = dlsym(g_lib, "MynetUTCHistory");
     return history ? history(directory) : -1;
 }
+
+JNIEXPORT jstring JNICALL
+Java_club_mynet_gnb_MynetAgentNative_nativeUtcSettings(JNIEnv *env, jclass cls, jstring input) {
+    (void)cls;
+    if (!ensure_loaded()) return err_not_loaded(env);
+    fn_str1 settings = dlsym(g_lib, "MynetUTCSettings");
+    if (!settings) return err_not_loaded(env);
+    const char *arg = (*env)->GetStringUTFChars(env, input, NULL);
+    if (!arg) return NULL;
+    char *result = settings((char *)arg);
+    (*env)->ReleaseStringUTFChars(env, input, arg);
+    return consume_cstr(env, result);
+}

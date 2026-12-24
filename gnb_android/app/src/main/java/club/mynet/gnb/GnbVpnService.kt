@@ -412,12 +412,12 @@ class GnbVpnService : VpnService() {
         // Keep a node's daemon configuration with its private GNB configuration.
         // The embedded build rejects external directories and symbolic redirects.
         val utcConfig = runCatching {
-            val root = File(filesDir, "mynet/conf").canonicalFile
+            val root = File(filesDir, "mynet/conf").absoluteFile
             val file = File(confDir, "utc/utcd.conf")
             when {
                 java.nio.file.Files.notExists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) -> null
-                file.isFile && file.canonicalFile == file.absoluteFile &&
-                    file.toPath().startsWith(root.toPath()) -> file.absolutePath
+                file.isFile && file.toPath().startsWith(root.toPath()) &&
+                    file.canonicalFile == File(root.canonicalFile, file.relativeTo(root).path) -> file.absolutePath
                 else -> "" // present but unsafe, fail closed
             }
         }.getOrElse { "" }

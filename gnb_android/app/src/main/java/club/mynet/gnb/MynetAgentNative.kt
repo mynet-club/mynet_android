@@ -52,6 +52,7 @@ object MynetAgentNative {
         rxBytes: Long,
         txBytes: Long
     )
+    @JvmStatic external fun nativeUtcSettings(request: String): String
     @JvmStatic external fun nativeGetState(): String
     @JvmStatic external fun nativeDnsReload(): String
     @JvmStatic external fun nativeDnsRefreshBaseline(): String

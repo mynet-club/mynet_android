@@ -771,6 +771,11 @@ class MainActivity : AppCompatActivity() {
                 bottomMargin = dp(12)
             }
             setOnClickListener {
+                if (utcBusy) return@setOnClickListener
+                if (GnbVpnService.pendingAction == GnbVpnService.ACTION_START && GnbNative.nativeUtcState() == 1) {
+                    sendVpnAction(GnbVpnService.ACTION_STOP)
+                    return@setOnClickListener
+                }
                 if (GnbVpnService.pendingAction.isNotEmpty()) return@setOnClickListener
                 if (GnbNative.nativeIsRunning() || GnbVpnService.isReconnecting) {
                     sendVpnAction(GnbVpnService.ACTION_STOP)
@@ -880,6 +885,9 @@ class MainActivity : AppCompatActivity() {
             openQuickModeDialog(prefs)
         }
         addPolicyDivider()
+        utcSummary = makePolicyRow("UTC 加速", "未启用", showChevron = true) { openUtcDialog() }
+        (utcSummary.parent as View).visibility = if (GnbNative.nativeUtcState() < 0) View.GONE else View.VISIBLE
+        if (GnbNative.nativeUtcState() >= 0) addPolicyDivider()
         proxyExitStatusView = makePolicyRow("代理出口", "加载中…", showChevron = true) {
             openProxyExitPicker()
         }
@@ -899,6 +907,125 @@ class MainActivity : AppCompatActivity() {
 
         scroll.addView(col)
         return scroll
+    }
+
+    private lateinit var utcSummary: TextView
+    private var utcBusy = false
+
+    private fun openUtcDialog() {
+        if (utcBusy) return
+        if (GnbNative.nativeIsRunning() || GnbNative.nativeUtcState() != 0) {
+            toast("请先断开组网，再调整 UTC 加速")
+            return
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(20), dp(22), 0)
+        }
+        content.addView(sectionTitle("UTC 加速"))
+        val check = CheckBox(this).apply {
+            text = "启用 UTC 加速"
+            setTextColor(Color.parseColor("#162C49"))
+            minHeight = dp(48)
+            isEnabled = false
+        }
+        content.addView(check)
+        val choices = android.widget.RadioGroup(this)
+        content.addView(ScrollView(this).apply { addView(choices) },
+            LinearLayout.LayoutParams(-1, dp(176)))
+        val hint = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.parseColor("#536986"))
+            text = "正在查询可用对端…"
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        content.addView(hint)
+        val dialog = AlertDialog.Builder(this).setView(content)
+            .setNegativeButton("取消", null).setPositiveButton("保存", null).show()
+        dialog.polish()
+        val save = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        save.isEnabled = false
+        fun request(body: String, result: (JSONObject) -> Unit) {
+            bgExec.execute {
+                val reply = runCatching { JSONObject(MynetAgentNative.nativeUtcSettings(body)) }
+                    .getOrElse { JSONObject().put("error", "无法访问本机服务") }
+                uiHandler.post {
+                    if (!isFinishing && !isDestroyed && dialog.isShowing) result(reply)
+                }
+            }
+        }
+        request("") { reply ->
+            if (!reply.optBoolean("ok")) {
+                hint.text = reply.optString("error")
+                return@request
+            }
+            val settings = reply.getJSONObject("settings")
+            val existing = settings.optString("Peer")
+            val items = settings.optJSONArray("Targets") ?: JSONArray()
+            val targets = mutableMapOf<Int, String>()
+            fun addPeer(id: String, name: String) {
+                val button = android.widget.RadioButton(this).apply {
+                    this.id = View.generateViewId()
+                    text = name.ifBlank { "节点" } + "  ·  " + id.takeLast(5)
+                    setTextColor(Color.parseColor("#18365C"))
+                    minHeight = dp(44)
+                    isEnabled = existing.isBlank() || id == existing
+                }
+                targets[button.id] = id
+                choices.addView(button)
+                if (id == existing) choices.check(button.id)
+            }
+            for (i in 0 until items.length()) {
+                val item = items.getJSONObject(i)
+                addPeer(item.getString("ID"), item.optString("Name"))
+            }
+            if (existing.isNotEmpty() && existing !in targets.values) addPeer(existing, "原对端（暂不可用）")
+            check.isEnabled = targets.isNotEmpty()
+            check.isChecked = settings.optBoolean("Enabled")
+            fun update() {
+                save.isEnabled = if (check.isChecked) choices.checkedRadioButtonId in targets else settings.optBoolean("Enabled")
+                hint.text = when {
+                    targets.isEmpty() -> "暂无可用对端。请先在另一台设备上启用 UTC。"
+                    !check.isChecked && existing.isNotEmpty() -> "暂停后仍保留受管历史，受管节点不会自动改用直连。"
+                    else -> "选择一个对端。保存后自动注册本机、申请配对并同步配置，再点一键连接。"
+                }
+            }
+            choices.setOnCheckedChangeListener { _, _ -> update() }
+            check.setOnCheckedChangeListener { _, _ -> update() }
+            update()
+            save.setOnClickListener {
+                val selected = targets[choices.checkedRadioButtonId] ?: return@setOnClickListener
+                if (GnbNative.nativeIsRunning() || GnbNative.nativeUtcState() != 0) {
+                    hint.text = "请先断开组网"
+                    return@setOnClickListener
+                }
+                val on = check.isChecked
+                val action = JSONObject().put("node", reply.getString("node")).put("tenant", reply.getString("tenant"))
+                    .put("peer", selected).put("enabled", on)
+                utcBusy = true
+                save.isEnabled = false
+                check.isEnabled = false
+                choices.isEnabled = false
+                for (i in 0 until choices.childCount) choices.getChildAt(i).isEnabled = false
+                dialog.setCancelable(false)
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = false
+                hint.text = if (on) "正在注册身份、配对并同步配置…" else "正在暂停加速…"
+                request(action.toString()) { response ->
+                    utcBusy = false
+                    dialog.setCancelable(true)
+                    dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled = true
+                    if (response.optBoolean("ok")) {
+                        dialog.dismiss()
+                        toast(if (on) "配置已同步，请连接组网" else "UTC 已暂停")
+                        refreshUi()
+                    } else {
+                        hint.text = response.optString("error")
+                        save.text = "重试"
+                        save.isEnabled = true
+                    }
+                }
+            }
+        }
     }
 
     private fun openQuickModeDialog(prefs: android.content.SharedPreferences) {
@@ -3377,7 +3504,8 @@ class MainActivity : AppCompatActivity() {
         val hasConf: Boolean,
         val rawPeersJson: String,
         val peersArr: JSONArray?,
-        val region: String
+        val region: String,
+        val utcLabel: String
     )
 
     // 账号面板：已登录 = 只展示账号 + 退出；未登录 = 展示登录表单。
@@ -3415,7 +3543,19 @@ class MainActivity : AppCompatActivity() {
                     } else "[]"
                     val peersArr = if (running) runCatching { JSONArray(rawPeersJson) }.getOrNull() else null
                     val region = SplitRoutingHelper.detectRegion(appCtx)
-                    UiSnapshot(running, reconnecting, rawStatus, st, effConf, hasConf, rawPeersJson, peersArr, region)
+                    val utc = when (GnbNative.nativeUtcState()) {
+                        1 -> "等待租约与策略确认"
+                        2 -> "已生效"
+                        3 -> "承载已停止"
+                        4 -> "正在更新状态"
+                        else -> when {
+                            File(effConf, "utc/paused").exists() -> "已暂停"
+                            !File(effConf, "utc/utcd.conf").isFile -> "未启用"
+                            rawStatus.contains("rc=-6") || rawStatus.contains("UTC_UNAVAILABLE") -> "连接失败，请检查配对、额度与证书"
+                            else -> "已配置 · 等待连接"
+                        }
+                    }
+                    UiSnapshot(running, reconnecting, rawStatus, st, effConf, hasConf, rawPeersJson, peersArr, region, utc)
                 } catch (_: Exception) {
                     null
                 }
@@ -3432,6 +3572,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyUiSnapshot(snap: UiSnapshot) {
+        utcSummary.text = if (utcBusy) "正在同步…" else snap.utcLabel
         val running = snap.running
         val reconnecting = snap.reconnecting
         val rawStatus = snap.rawStatus
@@ -3473,6 +3614,10 @@ class MainActivity : AppCompatActivity() {
         connectToggleBtn.isEnabled = pendingAction.isEmpty()
         if (pendingAction.isNotEmpty()) {
             showPendingAction(pendingAction)
+            if (pendingAction == GnbVpnService.ACTION_START && GnbNative.nativeUtcState() == 1) {
+                connectToggleBtn.text = "取消连接"
+                connectToggleBtn.isEnabled = true
+            }
         } else if (reconnecting) {
             connectBadgeView.text = "● 正在重连..."
             connectBadgeView.setTextColor(Color.parseColor("#D97706"))
