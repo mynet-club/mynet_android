@@ -49,6 +49,34 @@ fi
 export MYNET_ANDROID_KEYSTORE_PROPS="$PROPS"
 export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
 
+GNB_ROOT=${MYNET_GNB_ROOT:-$ROOT/../mynet_gnb}
+[ -d "$GNB_ROOT" ] || {
+  echo "✗ 缺少 GNB 源码目录: $GNB_ROOT（可通过 MYNET_GNB_ROOT 指定）" >&2
+  exit 1
+}
+export MYNET_GNB_ROOT="$GNB_ROOT"
+
+EMBED_UTCD=${MYNET_EMBED_UTCD:-1}
+case "$EMBED_UTCD" in
+  1)
+    UTC_ROOT=${MYNET_UTC_ROOT:-$ROOT/../mynet_utc}
+    if [ ! -f "$UTC_ROOT/lib/android/libutcd.so" ] || [ ! -d "$UTC_ROOT/include" ]; then
+      echo "✗ 默认要求编入嵌入式 UTC，但缺少 $UTC_ROOT/lib/android/libutcd.so 或 include/（否则已启用 UTC 的设备会报 rc=13 / NATIVE_START_ERROR=-6）。请设置 MYNET_UTC_ROOT，或仅在确需无 UTC 包时显式传 MYNET_EMBED_UTCD=0" >&2
+      exit 1
+    fi
+    export MYNET_UTC_ROOT="$UTC_ROOT"
+    echo "▸ UTC 嵌入已启用: MYNET_UTC_ROOT=$MYNET_UTC_ROOT"
+    ;;
+  0)
+    unset MYNET_UTC_ROOT
+    echo "⚠ 已显式关闭 UTC 嵌入（MYNET_EMBED_UTCD=0），已存在 UTC 历史的设备将无法连接" >&2
+    ;;
+  *)
+    echo "✗ MYNET_EMBED_UTCD 仅支持 1 或 0，收到: $EMBED_UTCD" >&2
+    exit 2
+    ;;
+esac
+
 echo "▸ 重建原生桥（libmynet_agent.so，含 16KB 页对齐）"
 make -C "$ROOT" agent-bridge
 
@@ -58,4 +86,29 @@ gradle -p "$ROOT/gnb_android" assembleRelease \
 
 APK="$ROOT/gnb_android/app/build/outputs/apk/release/app-release.apk"
 [ -f "$APK" ] || { echo "✗ 未产出 $APK" >&2; exit 1; }
+
+if command -v unzip >/dev/null 2>&1; then
+  APK_LIBS=$(unzip -Z1 "$APK")
+  for req_so in lib/arm64-v8a/libgnb.so lib/arm64-v8a/libmynet_agent.so; do
+    printf '%s\n' "$APK_LIBS" | grep -qx "$req_so" || {
+      echo "✗ APK 缺少必需库: $req_so" >&2
+      exit 1
+    }
+  done
+  if [ "$EMBED_UTCD" = "1" ]; then
+    printf '%s\n' "$APK_LIBS" | grep -qx "lib/arm64-v8a/libutcd.so" || {
+      echo "✗ APK 缺少嵌入式 UTC 库: lib/arm64-v8a/libutcd.so" >&2
+      exit 1
+    }
+  fi
+fi
+
+ZIPALIGN=$(ls -d "$ANDROID_HOME"/build-tools/*/zipalign 2>/dev/null | tail -n 1 || true)
+if [ -n "$ZIPALIGN" ]; then
+  "$ZIPALIGN" -c -P 16 4 "$APK" >/dev/null || {
+    echo "✗ APK 16KB zipalign 校验失败: $APK" >&2
+    exit 1
+  }
+fi
+
 echo "✓ $APK"
