@@ -29,7 +29,7 @@ internal class ProbeSettings private constructor(private val dir: File) {
         }
         val temp = File.createTempFile("probe-", ".tmp", dir)
         try {
-            temp.writeText("probe-v1\n")
+            temp.writeText("probe-v1+native\n")
             Files.move(temp.toPath(), marker.toPath(), StandardCopyOption.ATOMIC_MOVE)
         } finally { temp.delete() }
     }
