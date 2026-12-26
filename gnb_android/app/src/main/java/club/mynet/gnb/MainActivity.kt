@@ -180,6 +180,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var metricTotalView: TextView
     private lateinit var modeSummaryView: TextView
     private lateinit var proxyExitStatusView: TextView
+    private var probeSummary: TextView? = null
     private lateinit var cleanDnsStatusView: TextView
     private lateinit var networkQualityView: TextView
     private lateinit var peersCountHeader: TextView
@@ -891,6 +892,33 @@ class MainActivity : AppCompatActivity() {
         }
         proxyExitStatusView = makePolicyRow("代理出口", "加载中…", showChevron = true) {
             openProxyExitPicker()
+        }
+        addPolicyDivider()
+        probeSummary = makePolicyRow("Probe 智能组网", "读取中…", showChevron = true) {
+            val state = MynetAgentNative.getState()
+            val home = MynetAgentNative.getMynetHomeDir(this)
+            val settings = runCatching { ProbeSettings.current(home, state) }.getOrNull()
+            fun busy() = GnbNative.nativeIsRunning() || GnbVpnService.isReconnecting ||
+                GnbVpnService.pendingAction.isNotEmpty() || (utcSupported && !utcIdle())
+            if (settings == null) {
+                toast("请登录并选择有效节点")
+            } else if (busy()) {
+                toast("请先断开隧道")
+            } else {
+                val enable = !settings.enabled
+                AlertDialog.Builder(this)
+                    .setTitle(if (enable) "启用 Probe 智能组网？" else "关闭 Probe 智能组网？")
+                    .setMessage(if (enable) "仅对当前节点生效。自动配对需要安全索引，未获网关授权时将暂停探测。" else "下次连接将使用默认探测。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("确认") { _, _ ->
+                        runCatching {
+                            val fresh = MynetAgentNative.getState()
+                            check(!busy() && scope(fresh) == scope(state) && fresh.generation == state.generation)
+                            checkNotNull(ProbeSettings.current(home, fresh)).set(enable)
+                        }.onSuccess { toast("下次连接生效") }.onFailure { toast("状态变化或保存失败，请重试") }
+                        refreshUi()
+                    }.show()
+            }
         }
         addPolicyDivider()
         cleanDnsStatusView = makePolicyRow("智能 DNS", "1.1.1.1, 8.8.8.8", showChevron = true) {
@@ -3518,7 +3546,8 @@ class MainActivity : AppCompatActivity() {
         val rawPeersJson: String,
         val peersArr: JSONArray?,
         val region: String,
-        val utcLabel: String
+        val utcLabel: String,
+        val probeLabel: String
     )
 
     // 账号面板：已登录 = 只展示账号 + 退出；未登录 = 展示登录表单。
@@ -3574,7 +3603,11 @@ class MainActivity : AppCompatActivity() {
                         }
                         else -> "未启用"
                     }
-                    UiSnapshot(running, reconnecting, rawStatus, st, effConf, hasConf, rawPeersJson, peersArr, region, utc)
+                    val probe = runCatching {
+                        ProbeSettings.current(MynetAgentNative.getMynetHomeDir(appCtx), st)
+                            ?.summary(running, System.currentTimeMillis() / 1000) ?: "未选择节点"
+                    }.getOrDefault("配置读取失败")
+                    UiSnapshot(running, reconnecting, rawStatus, st, effConf, hasConf, rawPeersJson, peersArr, region, utc, probe)
                 } catch (_: Exception) {
                     null
                 }
@@ -3591,6 +3624,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyUiSnapshot(snap: UiSnapshot) {
+        probeSummary?.text = snap.probeLabel
         utcSummary?.text = if (utcBusy) "正在同步…" else snap.utcLabel
         val running = snap.running
         val reconnecting = snap.reconnecting
