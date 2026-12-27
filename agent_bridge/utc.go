@@ -7,41 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
+
 	"unsafe"
 
+	"github.com/mynet-club/mynet_agent/mobilebridge"
 	"github.com/mynet-club/mynet_agent/mynet"
-	"github.com/mynet-club/mynet_agent/mynet/utc/session"
 )
 
-var utcRuntime mynet.EmbeddedRuntime
+var utcRuntime mobilebridge.UTC
 
-// GNB resolves the Android app home with realpath. Keep the Agent spelling
-// for its identity and state hashes. Only the home prefix may differ.
-func agentLaunchDir(home, dir string) string {
-	if !filepath.IsAbs(home) || filepath.Clean(home) != home || filepath.Clean(dir) != dir {
-		return dir
-	}
-	root, err := filepath.EvalSymlinks(home)
-	if err != nil || root == home {
-		return dir
-	}
-	rel, err := filepath.Rel(root, dir)
-	if err != nil || rel != filepath.Join("conf", "online", filepath.Base(dir)) {
-		return dir
-	}
-	candidate := filepath.Join(home, rel)
-	canonical, err := filepath.EvalSymlinks(candidate)
-	if err != nil || canonical != dir {
-		return dir
-	}
-	a, e := os.Stat(candidate)
-	b, f := os.Stat(dir)
-	if e != nil || f != nil || !a.IsDir() || !os.SameFile(a, b) {
-		return dir
-	}
-	return candidate
-}
+func agentLaunchDir(home, dir string) string { return mobilebridge.AgentLaunchDir(home, dir) }
 
 // V2 returns -1 for refusal, 0 for ordinary 1 for a managed launch, 2 for explicit pause.
 // The host supplies the buffer. No Go pointer or owned string escapes.
@@ -51,27 +26,13 @@ func MynetUTCPrepareV2(dir, boot *C.char, managed, capable C.int, path *C.char, 
 	if dir == nil || boot == nil || path == nil || capacity <= 0 || gen == nil || history == nil {
 		return -1
 	}
-	*path, *gen, *history = 0, 0, 0
-	plan, err := utcRuntime.PrepareAndroid(agentLaunchDir(os.Getenv("MYNET_HOME"), C.GoString(dir)), C.GoString(boot), managed != 0, capable != 0)
-	if plan.History {
+	*gen, *history = 0, 0
+	code, g, h := utcRuntime.Prepare(C.GoString(dir), C.GoString(boot), managed != 0, capable != 0, true, unsafe.Slice((*byte)(unsafe.Pointer(path)), int(capacity)))
+	*gen = C.ulonglong(g)
+	if h {
 		*history = 1
 	}
-	if err != nil {
-		return -1
-	}
-	if plan.Paused {
-		return 2
-	}
-	if plan.Generation == 0 {
-		return 0
-	}
-	if len(plan.ConfigPath) >= int(capacity) {
-		utcRuntime.Stop(plan.Generation)
-		return -1
-	}
-	copy(unsafe.Slice((*byte)(unsafe.Pointer(path)), int(capacity)), plan.ConfigPath+"\x00")
-	*gen = C.ulonglong(plan.Generation)
-	return 1
+	return C.int(code)
 }
 
 //export MynetUTCTickV2
@@ -79,16 +40,9 @@ func MynetUTCTickV2(gen C.ulonglong, running C.int, stage *C.int) C.int {
 	if stage == nil {
 		return -1
 	}
-	result := utcRuntime.Tick(uint64(gen), running != 0)
-	*stage = C.int(result.Stage)
-	switch result.State {
-	case session.Ready:
-		return 1
-	case session.Waiting:
-		return 0
-	default:
-		return -1
-	}
+	state, step := utcRuntime.Tick(uint64(gen), running != 0)
+	*stage = C.int(step)
+	return C.int(state)
 }
 
 //export MynetUTCStopV2
