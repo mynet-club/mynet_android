@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.LinkProperties
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
@@ -101,7 +102,13 @@ class GnbVpnService : VpnService() {
 
     private var controlGeneration = 0L
     private val lifecycleLock = Any()
-    private var tunInterface: ParcelFileDescriptor? = null
+    @Volatile private var tunInterface: ParcelFileDescriptor? = null
+    private data class TunnelProfile(
+        val directory: File, val spec: GnbTunSpec, val region: String,
+        val exclusions: List<Pair<java.net.InetAddress, Int>>
+    )
+    private var attachedProfile: TunnelProfile? = null
+    @Volatile private var pollEpoch = 0L
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private val availableNetworks = LinkedHashSet<Network>()
     private var networkWasLost = false
@@ -163,7 +170,7 @@ class GnbVpnService : VpnService() {
                 startForegroundWithNotification("正在重连...")
                 enqueue(action, startId) {
                     autoReconnectAttempts = 0
-                    restartGnbInPlace(modeOverride, "手动重连")
+                    restartGnbInPlace(modeOverride, "手动重连", reuse = false)
                 }
                 START_STICKY
             }
@@ -225,20 +232,24 @@ class GnbVpnService : VpnService() {
         return establishTunnelLocked(modeOverride)
     }
 
-    private fun restartGnbInPlace(modeOverride: GnbRouteMode?, reason: String): Boolean = synchronized(lifecycleLock) {
+    private fun restartGnbInPlace(modeOverride: GnbRouteMode?, reason: String, reuse: Boolean = true): Boolean = synchronized(lifecycleLock) {
         Log.i(TAG, "Reconnecting GNB in-place ($reason)...")
         reconnectTask?.cancel(false)
         reconnectTask = null
         isReconnecting = true
         startForegroundWithNotification("网络变化，正在重连...")
+        ++pollEpoch
         statusTask?.cancel(false)
         statusTask = null
 
-        releaseTunnel()
-
-        val ok = establishTunnelLocked(modeOverride)
-        isReconnecting = false
-        return ok
+        try {
+            // The Android driver borrows the service-owned descriptor. Stop
+            // and join all workers without detaching it during a handoff.
+            if (reuse && tunInterface != null) GnbNative.nativeStop(-1) else releaseTunnel()
+            establishTunnelLocked(modeOverride)
+        } finally {
+            isReconnecting = false
+        }
     }
 
     private fun establishTunnelLocked(modeOverride: GnbRouteMode?): Boolean {
@@ -292,6 +303,8 @@ class GnbVpnService : VpnService() {
             builder.addRoute("64:ff9b::", 96)
         }
 
+        val region = if (spec.routeMode == GnbRouteMode.BYPASS_LAN) SplitRoutingHelper.detectRegion(this) else ""
+        var exclusions: List<Pair<java.net.InetAddress, Int>> = emptyList()
         when (spec.routeMode) {
             GnbRouteMode.RULE -> {
                 for (route in spec.routes) {
@@ -300,7 +313,6 @@ class GnbVpnService : VpnService() {
             }
             GnbRouteMode.BYPASS_LAN -> {
                 builder.addRoute("0.0.0.0", 0)
-                val region = SplitRoutingHelper.detectRegion(this)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     // 1. 排除所有内网与保留段（不含 127.0.0.0/8，Android 禁止对 loopback 调 excludeRoute）
                     val lanCidrs = listOf(
@@ -323,9 +335,9 @@ class GnbVpnService : VpnService() {
                         }
                     }
                     // 2. 按所在区域排除国内（domestic -> chinaip.txt，international -> interip.txt）
-                    val geoCidrs = SplitRoutingHelper.loadBypassCidrs(this, region)
+                    exclusions = SplitRoutingHelper.loadBypassCidrs(this, region)
                     var geoExcluded = 0
-                    for ((addr, prefix) in geoCidrs) {
+                    for ((addr, prefix) in exclusions) {
                         runCatching {
                             builder.excludeRoute(android.net.IpPrefix(addr, prefix))
                             geoExcluded++
@@ -400,7 +412,10 @@ class GnbVpnService : VpnService() {
         }
 
         val tunStart = SystemClock.elapsedRealtime()
-        val pfd = builder.establish()
+        val profile = TunnelProfile(confDir, spec, region, exclusions)
+        val previous = tunInterface
+        val reuse = previous != null && attachedProfile == profile && previous.fileDescriptor.valid()
+        val pfd = if (reuse) previous else builder.establish()
         val tunMs = SystemClock.elapsedRealtime() - tunStart
         if (pfd == null) {
             val msg = "TUN_ERROR: VPN 授权未完成或系统拒绝建立隧道"
@@ -411,12 +426,15 @@ class GnbVpnService : VpnService() {
             return false
         }
 
+        if (previous != null && previous !== pfd) runCatching { previous.close() }
+        attachedProfile = profile
         tunInterface = pfd
+        Log.i(TAG, "TUN reused=$reuse")
         GnbNative.attachVpnService(this)
         GnbNative.nativeSetSmartDns(useSmartDns, overseasDns)
 
         val nativeStartBegin = SystemClock.elapsedRealtime()
-        val rc = GnbNative.nativeStart(confDir.absolutePath, runDir.absolutePath, pfd.fd, epoch)
+        val rc = GnbNative.nativeStart(confDir.absolutePath, runDir.absolutePath, pfd.fd, epoch, spec.routeMode != GnbRouteMode.RULE)
         utcFailureNode = if (rc == -6 && !userStopped && !destroyed) spec.nodeId.toString() else ""
         val nativeStartMs = SystemClock.elapsedRealtime() - nativeStartBegin
         if (rc != 0) {
@@ -454,6 +472,7 @@ class GnbVpnService : VpnService() {
         val stopBegin = SystemClock.elapsedRealtime()
         val pfd = tunInterface
         tunInterface = null
+        attachedProfile = null
         try {
             GnbNative.nativeStop(pfd?.detachFd() ?: -1)
         } finally {
@@ -495,7 +514,32 @@ class GnbVpnService : VpnService() {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
+        // Android reports every preexisting bearer in arbitrary order. Seed
+        // the preferred one so a cellular callback cannot displace Wi-Fi.
+        @Suppress("DEPRECATION")
+        val initial = cm.allNetworks.filter { network ->
+            val caps = cm.getNetworkCapabilities(network)
+            caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
+        activeNetwork = initial.firstOrNull {
+            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        } ?: cm.activeNetwork?.takeIf { it in initial } ?: initial.firstOrNull()
+        val cellular = CellularAddresses<Network>()
         val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+                vpnExec.execute {
+                    if (destroyed || networkCallback !== this || network !in availableNetworks) return@execute
+                    if (cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) != true) return@execute
+                    val addresses = properties.linkAddresses.mapNotNull {
+                        (it.address as? java.net.Inet4Address)?.hostAddress
+                    }.toSet()
+                    if (cellular.changed(network, addresses) && activeNetwork == network && GnbNative.nativeIsRunning()) {
+                        scheduleAutoReconnect("蜂窝 IPv4 更新 ($network)")
+                    }
+                }
+            }
+
             override fun onAvailable(network: Network) {
                 vpnExec.execute {
                     if (destroyed || networkCallback !== this) return@execute
@@ -530,6 +574,7 @@ class GnbVpnService : VpnService() {
             override fun onLost(network: Network) {
                 vpnExec.execute {
                     if (destroyed || networkCallback !== this) return@execute
+                    cellular.lost(network)
                     availableNetworks.remove(network)
                     if (activeNetwork != network) return@execute
 
@@ -563,12 +608,8 @@ class GnbVpnService : VpnService() {
 
     private fun scheduleAutoReconnect(reason: String) {
         if (userStopped || destroyed) return
-        // 刚连上就自动重连没有意义：启动后保护期内的网络回调一律忽略。
-        // 否则表现就是「显示已连接 → 立刻又重连一次」，用户会以为第一次没连上。
-        if (lastStartAtMs > 0L && SystemClock.elapsedRealtime() - lastStartAtMs < AUTO_RECONNECT_GUARD_MS) {
-            Log.i(TAG, "Ignoring auto reconnect $AUTO_RECONNECT_GUARD_MS ms after start ($reason)")
-            return
-        }
+        // Coalesce real changes during startup instead of losing the final bearer.
+        val guardLeft = AUTO_RECONNECT_GUARD_MS - (SystemClock.elapsedRealtime() - lastStartAtMs)
         if (autoReconnectAttempts >= MAX_AUTO_RECONNECT_ATTEMPTS) {
             Log.w(TAG, "Auto reconnect reached max attempts ($MAX_AUTO_RECONNECT_ATTEMPTS), skipping ($reason)")
             return
@@ -576,18 +617,42 @@ class GnbVpnService : VpnService() {
         reconnectTask?.cancel(false)
         val tunnel = tunInterface ?: return
         val target = activeNetwork ?: return
-        val delayMs = 1500L shl autoReconnectAttempts.coerceAtMost(2) // 1.5s -> 3s -> 6s
-        autoReconnectAttempts++
-        Log.i(TAG, "Scheduling auto reconnect #$autoReconnectAttempts in ${delayMs}ms ($reason)")
+        val epoch = pollEpoch
+        val delayMs = maxOf(guardLeft, 1500L shl autoReconnectAttempts.coerceAtMost(2))
+        Log.i(TAG, "Scheduling auto reconnect #${autoReconnectAttempts + 1} in ${delayMs}ms ($reason)")
         reconnectTask = scheduler.schedule({
             if (!destroyed && !userStopped && activeNetwork != null && GnbNative.nativeIsRunning()) {
                 enqueue(ACTION_RECONNECT, 0) {
-                    if (!userStopped && tunInterface === tunnel && activeNetwork == target && GnbNative.nativeIsRunning()) {
-                        restartGnbInPlace(activeMode, reason)
+                    if (!userStopped && epoch == pollEpoch && tunInterface === tunnel && activeNetwork == target && GnbNative.nativeIsRunning()) {
+                        autoReconnectAttempts++
+                        if (restartGnbInPlace(activeMode, reason)) checkCellularRecovery(target)
                     }
                 }
             }
         }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    // Only an actual handoff can arm this one-shot check. Never restart a
+    // healthy tunnel, a managed UTC transport or an idle cellular session.
+    private fun checkCellularRecovery(target: Network) {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val tunnel = tunInterface ?: return
+        if (cm.getNetworkCapabilities(target)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) != true) return
+        val epoch = pollEpoch
+        val recovery = CellularRecovery(SystemClock.elapsedRealtime())
+        for (delay in listOf(4L, 8L, 12L)) {
+            scheduler.schedule({
+                if (destroyed || userStopped || tunInterface !== tunnel) return@schedule
+                enqueue("cellular_check", 0) {
+                    if (userStopped || epoch != pollEpoch || tunInterface !== tunnel || activeNetwork != target ||
+                        reconnectTask != null || !GnbNative.nativeIsRunning()) return@enqueue
+                    if (!recovery.sample(SystemClock.elapsedRealtime(), GnbNative.nativeUnansweredRequests())) return@enqueue
+                    if (cm.getNetworkCapabilities(target)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true ||
+                        GnbNative.nativeUtcState() > GnbNative.UTC_IDLE || GnbNative.nativeUnansweredRequests() < 0) return@enqueue
+                    restartGnbInPlace(activeMode, "蜂窝切换后持续无回包，单次重连")
+                }
+            }, delay, TimeUnit.SECONDS)
+        }
     }
 
     private fun unregisterNetworkMonitor() {
@@ -603,19 +668,19 @@ class GnbVpnService : VpnService() {
     private fun startStatusReporter() {
         statusTask?.cancel(false)
         val tunnel = tunInterface ?: return
-        scheduleNextStatusPoll(tunnel, controlGeneration, 1000L)
+        scheduleNextStatusPoll(tunnel, controlGeneration, 1000L, ++pollEpoch, rebound = isReconnecting)
     }
 
-    private fun scheduleNextStatusPoll(tunnel: ParcelFileDescriptor, generation: Long, delayMs: Long) {
+    private fun scheduleNextStatusPoll(tunnel: ParcelFileDescriptor, generation: Long, delayMs: Long, epoch: Long, rebound: Boolean = false) {
         if (destroyed || scheduler.isShutdown) return
         statusTask = scheduler.schedule({
-            if (destroyed || tunInterface !== tunnel || !GnbNative.nativeIsRunning()) return@schedule
+            if (destroyed || pollEpoch != epoch || tunInterface !== tunnel || !GnbNative.nativeIsRunning()) return@schedule
             if (!GnbNative.nativeUtcHealthy()) {
                 // Serialize with network callbacks. A failed poll can beat the
                 // debounce timer. Retire the old tunnel immediately and only
                 // consume a handover already requested for this tunnel.
                 enqueue("health_failure", 0) {
-                    if (tunInterface !== tunnel || userStopped) return@enqueue
+                    if (pollEpoch != epoch || tunInterface !== tunnel || userStopped) return@enqueue
                     val handover = activeNetwork != null && reconnectTask?.isCancelled == false
                     Log.w(TAG, "UTC health failed, pending handover=$handover")
                     if (handover) {
@@ -631,11 +696,17 @@ class GnbVpnService : VpnService() {
             }
             runCatching {
                 val raw = GnbNative.nativeGetStatusSummary()
+                if (epoch != pollEpoch || tunInterface !== tunnel || userStopped) return@schedule
                 pushStatsToAgent(raw, generation)
+                // Wait for the new TUN to publish its first traffic demand before
+                // advertising the network epoch. Never wake a retired session.
+                if (rebound && !userStopped && tunInterface === tunnel && raw.startsWith("RUNNING")) {
+                    MynetAgentNative.nativeNetworkRebound(generation)
+                }
                 writeStatus(formatStatus(raw))
             }
             val nextDelay = if (isUiForeground) STATUS_INTERVAL_FG_MS else STATUS_INTERVAL_BG_MS
-            scheduleNextStatusPoll(tunnel, generation, nextDelay)
+            if (epoch == pollEpoch && tunInterface === tunnel && !userStopped) scheduleNextStatusPoll(tunnel, generation, nextDelay, epoch)
         }, delayMs, TimeUnit.MILLISECONDS)
     }
 

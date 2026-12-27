@@ -25,9 +25,13 @@
 #include "gnb.h"
 #include "gnb_version.h"
 #include "gnb_android.h"
+#include "mobile_traffic.h"
 #include "mynet_smart_dns.h"
 #include "gnb_core.h"
 #include "gnb_extensions.h"
+#if defined(MYNET_EMBED_UTCD) && !defined(GNB_NO_UTC)
+#include "gnb_utc.h"
+#endif
 extern int agent_utc_prepare(const char *, const char *, int, char *, int, unsigned long long *, int *);
 #ifdef MYNET_EMBED_UTCD
 extern int agent_utc_tick(unsigned long long, int, int *);
@@ -162,6 +166,30 @@ static void signal_alrm_handler(int signum) {
     (void)signum;
 }
 
+// Count only traffic which expects a reply, even if there is no next hop
+// yet. Stop tracking as soon as any payload has reached the TUN write hook.
+static _Atomic int unanswered_requests;
+
+static int observe_read(int fd, void *packet, size_t length) {
+    if (mynet_smart_dns_consume(fd, packet, length)) return 1;
+    int count = atomic_load_explicit(&unanswered_requests, memory_order_relaxed);
+    if (count >= 0 && count < INT32_MAX && mobile_expects_reply(packet, length))
+        atomic_compare_exchange_strong(&unanswered_requests, &count, count + 1);
+    return 0;
+}
+
+static int observe_write(const void *packet, size_t length, void *tmp, size_t capacity) {
+    if (atomic_load_explicit(&unanswered_requests, memory_order_relaxed) >= 0)
+        atomic_store(&unanswered_requests, -1);
+    return mynet_smart_dns_rewrite(packet, length, tmp, capacity);
+}
+
+JNIEXPORT jint JNICALL
+Java_club_mynet_gnb_GnbNative_nativeUnansweredRequests(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return atomic_load(&unanswered_requests);
+}
+
 static int jni_protect_socket(int fd) {
     if (NULL == g_jvm || NULL == g_bridge_cls || NULL == g_protect_mid) {
         return 0;
@@ -190,11 +218,67 @@ static int jni_protect_socket(int fd) {
     return ok == JNI_TRUE ? 1 : 0;
 }
 
+#include "mobile_exit.h"
+
+static unsigned short exit_order[GNB_PROXY_MAX_EXITS];
+static uint64_t session_start;
+static mobile_exit_schedule paused_schedule;
+
+// Run on the node worker, after the normal ticket and path checks. With UTC
+// paused there is no policy table to signal. Never install a synthetic one.
+gnb_node_t *mynet_android_confirm(gnb_core_t *core) {
+    gnb_node_t *native = gnb_ext_probe_confirm(core);
+    if (native || core->utc_policy || !g_exits.count || !core->local_node ||
+        !core->conf->direct_forwarding || core->conf->lite_mode ||
+        (core->local_node->type & GNB_NODE_TYPE_SLIENCE) ||
+        core->ctl_block->core_zone->gnb_core_flag != GNB_CORE_FLAG_START) return native;
+    uint64_t elapsed = (monotonic_now_ms() - session_start) / 1000;
+    if (!elapsed || elapsed >= EXIT_STARTUP_SECONDS || !gnb_proxy_is_client()) return NULL;
+    for (size_t j = 0; j < g_exits.count; ++j) {
+        if (paused_schedule.attempts[j] >= 2 || elapsed < paused_schedule.next[j]) continue;
+        paused_schedule.next[j] = elapsed + 1;
+        uint64_t id = g_exits.ids[j];
+        gnb_node_t *peer = GNB_HASH32_UINT64_GET_PTR(core->uuid_node_map, id);
+        if (!peer || id == core->local_node->uuid64 ||
+            !mynet_mobile_exit_due(peer, core->now_time_sec) ||
+            gnb_utc_action(core, id) != GNB_UTC_NATIVE || !gnb_ext_probe_discovery(core, id) ||
+            gnb_ext_probe_ticket(core, core->local_node->uuid64, id) ||
+            !gnb_ext_probe_consume_budget(core, id)) continue;
+        paused_schedule.attempts[j]++;
+        paused_schedule.next[j] = elapsed + 6;
+        return peer;
+    }
+    return NULL;
+}
+
+static void prepare_default_exits(int enabled) {
+    uint64_t ids[GNB_PROXY_MAX_EXITS];
+    size_t count = 0;
+    // Snapshot before the first worker starts. Never retain config pointers.
+    const gnb_proxy_cfg_t *cfg = enabled && gnb_proxy_is_client() ? gnb_proxy_cfg_active() : NULL;
+    for (int i = 0; cfg && i < cfg->group_count; ++i) {
+        const gnb_proxy_group_t *group = &cfg->groups[i];
+        if (!group->is_default) continue;
+        for (int j = 0; j < group->n_exits && count < GNB_PROXY_MAX_EXITS; ++j) {
+            if (!group->exits[j].uuid64) continue;
+            ids[count] = group->exits[j].uuid64;
+            exit_order[count++] = group->exits[j].order;
+        }
+        break;
+    }
+    mobile_exit_begin(ids, count);
+    memset(&paused_schedule, 0, sizeof(paused_schedule));
+    session_start = monotonic_now_ms();
+}
+
 static void *android_primary_loop(void *arg) {
     pthread_setname_np(pthread_self(), "gnb_loop");
     gnb_core_t *core = (gnb_core_t *)arg;
     pthread_once(&g_loop_wake_once, init_loop_wake_cond);
     LOGI("android_primary_loop started");
+    mobile_exit_schedule schedule = {0};
+    unsigned tick = 0;
+    int last_path[GNB_PROXY_MAX_EXITS] = {0};
     while (atomic_load(&g_running) && NULL != core &&
            GNB_CORE_FLAG_START == core->ctl_block->core_zone->gnb_core_flag) {
         if (0 == gettimeofday(&core->now_timeval, NULL)) {
@@ -204,14 +288,33 @@ static void *android_primary_loop(void *arg) {
             core->ctl_block->status_zone->keep_alive_ts_sec = core->now_time_sec;
         }
         gnb_log_file_open_rotate(core->log, 0);
+        mobile_exit_tick(core, &schedule, tick);
+        for (size_t j = 0; j < g_exits.count && tick <= 90; ++j) {
+            gnb_node_t *peer = GNB_HASH32_UINT64_GET_PTR(core->uuid_node_map, g_exits.ids[j]);
+            if (!peer) continue;
+            int path = mynet_mobile_relay_active(peer, core->now_time_sec) ? 1 :
+                       mynet_mobile_measured_family(peer, core->now_time_sec);
+            if (path != last_path[j]) {
+                LOGI("exit[%zu] t=%u path=%s", j, tick,
+                     path == 1 ? "relay" : path == 4 ? "ipv4" : path == 6 ? "ipv6" : "unconfirmed");
+                last_path[j] = path;
+            }
+        }
+        unsigned steps = tick && tick < EXIT_STARTUP_SECONDS && g_exits.count ? 10 : 1;
         struct timespec deadline;
         clock_gettime(CLOCK_MONOTONIC, &deadline);
-        deadline.tv_sec++;
-        pthread_mutex_lock(&g_state_lock);
-        if (atomic_load(&g_running)) {
-            pthread_cond_timedwait(&g_loop_wake, &g_state_lock, &deadline);
+        for (unsigned i = 0; i < steps && atomic_load(&g_running); ++i) {
+            if (steps > 1 && i < g_exits.count) retry_exit_probe(core, i, tick);
+            deadline.tv_nsec += 1000000000L / steps;
+            if (deadline.tv_nsec >= 1000000000L) {
+                deadline.tv_nsec -= 1000000000L;
+                deadline.tv_sec++;
+            }
+            pthread_mutex_lock(&g_state_lock);
+            if (atomic_load(&g_running)) pthread_cond_timedwait(&g_loop_wake, &g_state_lock, &deadline);
+            pthread_mutex_unlock(&g_state_lock);
         }
-        pthread_mutex_unlock(&g_state_lock);
+        ++tick;
     }
     LOGI("android_primary_loop exited");
     return NULL;
@@ -240,7 +343,7 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
         jclass clazz,
         jstring jConfDir,
         jstring jRunDir,
-        jint tunFd, jlong epoch) {
+        jint tunFd, jlong epoch, jboolean useExits) {
     pthread_once(&g_loop_wake_once, init_loop_wake_cond);
     int64_t start_ms = monotonic_now_ms();
     pthread_mutex_lock(&g_state_lock);
@@ -282,9 +385,10 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
         .protect_socket = jni_protect_socket,
         .tun_changed = mynet_smart_dns_tun_changed,
         .tun_closed = release_stopping_fd,
-        .consume_read = mynet_smart_dns_consume,
-        .rewrite_write = mynet_smart_dns_rewrite,
+        .consume_read = observe_read,
+        .rewrite_write = observe_write,
     };
+    atomic_store(&unanswered_requests, 0);
     gnb_android_set_ops(&ops);
     gnb_android_set_tun_fd((int)tunFd);
 
@@ -342,6 +446,10 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
     int utc_rc = launch == 0 && !history && !startup.managed ? 0 : EACCES;
     LOGI("UTC launch=%d history=%d", launch, history);
 #ifdef MYNET_EMBED_UTCD
+#if defined(MYNET_HAS_UTC_PAUSE) && !defined(GNB_NO_UTC)
+    if (launch == 2 && !generation && !*path && !gnb_extensions_utc_pause(core))
+        utc_rc = 0;
+#endif
     if (launch == 1 && generation) {
         utc_active = generation;
         if (*path && !gnb_extensions_utc_startup(core, 1, &startup)) {
@@ -388,13 +496,14 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
         pthread_mutex_unlock(&g_state_lock);
         return -6;
     }
-    LOGI("UTC startup=%s", launch == 1 ? "applied" : "ordinary");
+    LOGI("UTC startup=%s", launch == 1 ? "applied" : launch == 2 ? "paused-native" : "ordinary");
     gettimeofday(&core->now_timeval, NULL);
     core->now_time_sec  = (uint64_t)core->now_timeval.tv_sec;
     core->now_time_usec = (uint64_t)core->now_timeval.tv_sec * 1000000ULL +
                           (uint64_t)core->now_timeval.tv_usec;
     core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_START;
 
+    prepare_default_exits(useExits);
     gnb_core_start(core);
 
     g_gnb_core = core;
@@ -481,9 +590,10 @@ Java_club_mynet_gnb_GnbNative_nativeIsRunning(JNIEnv *env, jclass clazz) {
 #include "peer_link.h"
 
 static peer_link_t node_link(const gnb_node_t *n, uint64_t now) {
+    int family = mynet_mobile_measured_family(n, now);
     return peer_link(now,
-        n->udp_addr_status & GNB_NODE_STATUS_IPV4_PONG ? n->addr4_update_ts_sec : 0,
-        n->udp_addr_status & GNB_NODE_STATUS_IPV6_PONG ? n->addr6_update_ts_sec : 0,
+        family == 4 ? n->addr4_update_ts_sec : 0,
+        family == 6 ? n->addr6_update_ts_sec : 0,
         n->last_relay_nodeid ? n->last_relay_node_ts_sec : 0, n->relay_receive_ts_sec);
 }
 
@@ -512,8 +622,9 @@ Java_club_mynet_gnb_GnbNative_nativeGetStatusSummary(JNIEnv *env, jclass clazz) 
             if (node_link(n, time(NULL)) != LINK_DOWN) {
                 online++;
             }
-            in_bytes  += n->in_bytes;
-            out_bytes += n->out_bytes;
+            // The native per-peer counters describe traffic at the peer.
+            in_bytes  += n->out_bytes;
+            out_bytes += n->in_bytes;
         }
         char ip4[GNB_IP6_PORT_STRING_SIZE];
         gnb_in4_addr_str(&g_gnb_core->local_node->tun_addr4, ip4, 0);
@@ -601,24 +712,46 @@ Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
         }
         peer_link_t link = node_link(n, time(NULL));
         int direct = link == LINK_V4 || link == LINK_V6;
+        const char *transport = "";
+#if defined(MYNET_EMBED_UTCD) && !defined(GNB_NO_UTC)
+        if ((direct || link == LINK_RELAY) && utc_active && mn_utcd_running() &&
+            gnb_utc_action(g_gnb_core, n->uuid64) == GNB_UTC_FORWARD)
+            transport = "utc_tcp";
+#endif
+        int order = -1;
+        for (size_t j = 0; j < g_exits.count; ++j)
+            if (g_exits.ids[j] == n->uuid64) order = exit_order[j];
+        uint64_t now = time(NULL);
+        uint64_t seen = link == LINK_V6 ? n->addr6_update_ts_sec : link == LINK_V4 ? n->addr4_update_ts_sec : 0;
+        if (link == LINK_RELAY) {
+            seen = fresh_rx(now, n->relay_receive_ts_sec);
+            uint64_t routed = n->last_relay_nodeid ? fresh_rx(now, n->last_relay_node_ts_sec) : 0;
+            if (routed > seen) seen = routed;
+        }
+        int eligible = order >= 0 && n->tun_addr4.s_addr && gnb_proxy_is_client() &&
+            ((direct && now >= seen && now - seen <= GNB_PROXY_PONG_TTL_SEC &&
+              (!n->addr4_update_ts_sec || now - n->addr4_update_ts_sec <= GNB_PROXY_PONG_TTL_SEC)) ||
+             (link == LINK_RELAY && gnb_extensions_allow_relay(g_gnb_core, n->uuid64)));
         long long latency_ms = (link == LINK_V4 ? n->addr4_ping_latency_usec :
                                 link == LINK_V6 ? n->addr6_ping_latency_usec : 0) / 1000;
         if (latency_ms < 0) {
             latency_ms = 0;
         }
         off += (size_t)snprintf(buf + off, sizeof(buf) - off,
-                 "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"wan_ip\":\"%s\",\"connection_status\":\"%s\",\"direct\":%s,\"latency_ms\":%lld,"
-                 "\"rx\":%llu,\"tx\":%llu,\"last_seen\":%llu}",
+                 "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"wan_ip\":\"%s\",\"transport\":\"%s\",\"connection_status\":\"%s\",\"direct\":%s,\"latency_ms\":%lld,"
+                 "\"rx\":%llu,\"tx\":%llu,\"last_seen\":%llu,\"exit_order\":%d,\"exit_ready\":%s,\"session\":%llu}",
                  first ? "" : ",",
                  (unsigned long long)n->uuid64,
                  ip4,
                  wan_ip4,
+                 transport,
                  direct ? "direct" : link == LINK_RELAY ? "relay" : "disconnected",
                  direct ? "true" : "false",
                  latency_ms,
-                 (unsigned long long)n->in_bytes,
                  (unsigned long long)n->out_bytes,
-                 (unsigned long long)n->addr4_update_ts_sec);
+                 (unsigned long long)n->in_bytes,
+                 (unsigned long long)seen, order, eligible ? "true" : "false",
+                 (unsigned long long)session_start);
         first = 0;
     }
     snprintf(buf + off, sizeof(buf) - off, "]");

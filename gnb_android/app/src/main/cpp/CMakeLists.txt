@@ -8,7 +8,35 @@ if(NOT EXISTS "${MYNET_GNB_ROOT}/mynet/CMakeLists.txt")
     message(FATAL_ERROR "Missing Android driver in MYNET_GNB_ROOT=${MYNET_GNB_ROOT}")
 endif()
 add_subdirectory("${MYNET_GNB_ROOT}/mynet" gnb_core)
+# Bind the same endpoint filters as the iOS host, for both worker types.
+target_sources(gnb_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../mynet_agent/shared/mobilegnb/endpoint.c")
+set_property(SOURCE
+    "${MYNET_GNB_ROOT}/src/gnb_primary_worker.c"
+    "${MYNET_GNB_ROOT}/src/gnb_pf_worker.c"
+    TARGET_DIRECTORY gnb_core APPEND PROPERTY COMPILE_DEFINITIONS
+    gnb_pf_core_conf=mynet_mobile_pf_configure
+    gnb_pf_inet=mynet_mobile_pf_receive)
+set_property(SOURCE
+    "${MYNET_GNB_ROOT}/src/gnb_index_worker.c"
+    "${MYNET_GNB_ROOT}/src/gnb_secure_index_worker.c"
+    TARGET_DIRECTORY gnb_core APPEND PROPERTY COMPILE_DEFINITIONS
+    gnb_send_to_address_through_all_sockets=mynet_mobile_index_send
+    gnb_send_detect_probe=mynet_mobile_detect_send)
+set_property(SOURCE "${MYNET_GNB_ROOT}/src/gnb_index_worker.c"
+    TARGET_DIRECTORY gnb_core APPEND PROPERTY COMPILE_DEFINITIONS
+    gnb_send_address_list_through_all_sockets=mynet_mobile_index_list_send)
+set_property(SOURCE "${MYNET_GNB_ROOT}/src/gnb_node_worker.c"
+    TARGET_DIRECTORY gnb_core APPEND PROPERTY COMPILE_DEFINITIONS
+    gnb_ext_probe_confirm=mynet_android_confirm)
 add_library(gnb SHARED gnb_android_jni.c mynet_agent_jni.c mynet_smart_dns.c)
+target_include_directories(gnb PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../mynet_agent/shared/mobilegnb")
+# A paused managed session must fail closed on older snapshots that cannot
+# retire the UTC policy. Ordinary and managed sessions remain supported.
+file(STRINGS "${MYNET_GNB_ROOT}/mynet/integration/gnb_extensions.h" UTC_PAUSE_API
+    REGEX "int gnb_extensions_utc_pause[(]")
+if(UTC_PAUSE_API)
+    target_compile_definitions(gnb PRIVATE MYNET_HAS_UTC_PAUSE=1)
+endif()
 
 # Android 15+ 16KB page size compliance + section GC
 target_link_options(gnb PRIVATE

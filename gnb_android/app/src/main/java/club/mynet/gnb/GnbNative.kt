@@ -34,7 +34,7 @@ object GnbNative {
     }
 
     @JvmStatic
-    external fun nativeStart(confDir: String, runDir: String, tunFd: Int, epoch: Long): Int
+    external fun nativeStart(confDir: String, runDir: String, tunFd: Int, epoch: Long, useExits: Boolean): Int
 
     @JvmStatic
     external fun nativeStopEpoch(cancel: Boolean): Long
@@ -61,6 +61,9 @@ object GnbNative {
 
     @JvmStatic
     external fun nativeIsRunning(): Boolean
+
+    @JvmStatic
+    external fun nativeUnansweredRequests(): Int
 
     @JvmStatic
     external fun nativeGetStatusSummary(): String

@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.security.MessageDigest
 
 plugins {
     id("com.android.application")
@@ -49,6 +50,12 @@ android {
                 cFlags += listOf("-DGNB_ANDROID_BUILD=1")
                 val gnbRoot = System.getenv("MYNET_GNB_ROOT")
                     ?: rootProject.file("../../mynet_gnb").canonicalPath
+                // rsync -a can replace headers with older mtimes. Include the
+                // worker queue ABI in the native build key for every object.
+                val queue = file("$gnbRoot/src/gnb_worker_queue_data.h")
+                val queueHash = MessageDigest.getInstance("SHA-256")
+                    .digest(queue.readBytes()).joinToString("") { "%02x".format(it) }
+                cFlags += "-DMYNET_QUEUE_ABI_$queueHash=1"
                 val utcRoot = System.getenv("MYNET_UTC_ROOT").orEmpty()
                 arguments += "-DMYNET_UTC_ROOT=$utcRoot"
                 arguments += listOf("-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON", "-DMYNET_GNB_ROOT=$gnbRoot")

@@ -33,6 +33,7 @@ static fn_str1     p_claim_probe = NULL;
 static fn_str1     p_claim_reuse = NULL;
 static fn_str1     p_claim_force = NULL;
 static fn_sync     p_sync_bundle = NULL;
+static void (*p_rebound)(long long);
 static fn_stats    p_update_stats = NULL;
 static fn_str0     p_get_state = NULL;
 static fn_dns_should_proxy p_dns_should_proxy = NULL;
@@ -60,6 +61,7 @@ static int ensure_loaded(void) {
     p_claim_reuse  = (fn_str1)dlsym(g_lib, "MynetAgentClaimTokenReuse");
     p_claim_force  = (fn_str1)dlsym(g_lib, "MynetAgentClaimTokenForce");
     p_sync_bundle  = (fn_sync)dlsym(g_lib, "MynetAgentSyncBundle");
+    p_rebound = (void (*)(long long))dlsym(g_lib, "MynetAgentNetworkRebound");
     p_update_stats = (fn_stats)dlsym(g_lib, "MynetAgentUpdateVpnStatsV2");
     p_get_state    = (fn_str0)dlsym(g_lib, "MynetAgentGetState");
     p_dns_should_proxy = (fn_dns_should_proxy)dlsym(g_lib, "MynetDnsShouldProxy");
@@ -281,4 +283,11 @@ Java_club_mynet_gnb_MynetAgentNative_nativeUtcSettings(JNIEnv *env, jclass cls, 
     char *result = settings((char *)arg);
     (*env)->ReleaseStringUTFChars(env, input, arg);
     return consume_cstr(env, result);
+}
+
+JNIEXPORT void JNICALL
+Java_club_mynet_gnb_MynetAgentNative_nativeNetworkRebound(JNIEnv *env, jclass cls, jlong generation) {
+    (void)env;
+    (void)cls;
+    if (ensure_loaded() && p_rebound) p_rebound((long long)generation);
 }

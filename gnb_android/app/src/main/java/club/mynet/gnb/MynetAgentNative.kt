@@ -45,6 +45,7 @@ object MynetAgentNative {
     @JvmStatic external fun nativeClaimTokenForce(rawInput: String): String
     @JvmStatic external fun nativeClaimProbe(rawInput: String): String
     @JvmStatic external fun nativeSyncBundle(force: Boolean): String
+    @JvmStatic external fun nativeNetworkRebound(generation: Long)
     @JvmStatic external fun nativeUpdateVpnStats(
         generation: Long,
         running: Boolean,

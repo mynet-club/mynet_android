@@ -125,6 +125,13 @@ func MynetAgentSyncBundle(forceC C.int) *C.char {
 	return toCJSON(globalAgent.control.SyncResult(forceC != 0))
 }
 
+//export MynetAgentNetworkRebound
+func MynetAgentNetworkRebound(generation C.longlong) {
+	if generation > 0 {
+		globalAgent.control.NetworkRebound(uint64(generation))
+	}
+}
+
 //export MynetAgentUpdateVpnStatsV2
 func MynetAgentUpdateVpnStatsV2(generation C.longlong, runningC C.int, localIPC *C.char, peersOnlineC, peersTotalC C.int, rxBytesC, txBytesC C.longlong) {
 	rx := uint64(0)

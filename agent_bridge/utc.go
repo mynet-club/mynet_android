@@ -43,7 +43,7 @@ func agentLaunchDir(home, dir string) string {
 	return candidate
 }
 
-// V2 returns -1 for refusal, 0 for ordinary and 1 for a managed launch.
+// V2 returns -1 for refusal, 0 for ordinary 1 for a managed launch, 2 for explicit pause.
 // The host supplies the buffer. No Go pointer or owned string escapes.
 //
 //export MynetUTCPrepareV2
@@ -52,12 +52,15 @@ func MynetUTCPrepareV2(dir, boot *C.char, managed, capable C.int, path *C.char, 
 		return -1
 	}
 	*path, *gen, *history = 0, 0, 0
-	plan, err := utcRuntime.Prepare(agentLaunchDir(os.Getenv("MYNET_HOME"), C.GoString(dir)), C.GoString(boot), managed != 0, capable != 0)
+	plan, err := utcRuntime.PrepareAndroid(agentLaunchDir(os.Getenv("MYNET_HOME"), C.GoString(dir)), C.GoString(boot), managed != 0, capable != 0)
 	if plan.History {
 		*history = 1
 	}
 	if err != nil {
 		return -1
+	}
+	if plan.Paused {
+		return 2
 	}
 	if plan.Generation == 0 {
 		return 0

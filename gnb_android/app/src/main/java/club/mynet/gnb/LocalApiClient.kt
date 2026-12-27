@@ -51,13 +51,18 @@ object LocalApiClient {
     @Synchronized
     fun getCloudNodes(): ApiResult = request("GET", "/api/v1/config/cloud", null, readTimeoutMs = 25000)
 
+    fun accelerationExits(node: String): ApiResult =
+        request("GET", "/api/v1/acceleration/devices?include_offline=1&consumer_node_id=" +
+            URLEncoder.encode(node, "UTF-8"), null)
+
     fun getProxyPolicy(): ApiResult = request("GET", "/api/v1/plugin/proxy", null)
 
     fun setProxyPolicy(
         enabled: Boolean,
         exitNodeId: String?,
         exitVia: String? = null,
-        region: String = "domestic"
+        region: String = "domestic",
+        consumer: String? = null
     ): ApiResult {
         val exitsArr = org.json.JSONArray()
         if (enabled && !exitNodeId.isNullOrBlank()) {
@@ -79,7 +84,9 @@ object LocalApiClient {
             .put("region", safeRegion)
             .put("policy", "whitelist")
             .put("exits", exitsArr)
-        return request("POST", "/api/v1/plugin/proxy", JSONObject().put("policy", policy))
+        val body = JSONObject().put("policy", policy)
+        if (enabled && consumer != null) body.put("acceleration_consumer_node_id", consumer)
+        return request("POST", "/api/v1/plugin/proxy", body)
     }
 
     fun getPeerNames(ids: Collection<String> = emptyList()): Map<String, String> {

@@ -199,7 +199,8 @@ class MainActivity : AppCompatActivity() {
     private val regexTx = Regex("tx=(\\d+)B")
 
     private var currentProxyExitId: String = ""
-    private var currentProxyExitVia: String = ""
+    private val exitMonitor = ExitMonitor()
+    private var displayedExit = ""
     private var currentProxyExitWanIp: String = ""
     // Tab 2 (Settings) grouped menu & detail sub-panels
     private lateinit var settingsMenuView: View
@@ -1021,7 +1022,7 @@ class MainActivity : AppCompatActivity() {
                 save.isEnabled = if (check.isChecked) choices.checkedRadioButtonId in targets else settings.optBoolean("Enabled")
                 hint.text = when {
                     targets.isEmpty() -> "暂无可用对端。请先在另一台设备上启用 UTC。"
-                    !check.isChecked && existing.isNotEmpty() -> "暂停后仍保留受管历史，受管节点不会自动改用直连。"
+                    !check.isChecked && existing.isNotEmpty() -> "暂停后保留配对，下次连接使用普通组网。符合条件的对端可使用 Probe。"
                     else -> "选择一个对端。保存后自动注册本机、申请配对、同步配置并连接组网。"
                 }
             }
@@ -1225,23 +1226,21 @@ class MainActivity : AppCompatActivity() {
             val res = LocalApiClient.getProxyPolicy()
             val eff = res.data?.optJSONObject("effective")
             val effPolicy = eff?.optJSONObject("policy") ?: eff
-            val enabled = effPolicy?.optBoolean("enabled", false) == true
+            val enabled = effPolicy?.optBoolean("enabled", false) == true &&
+                effPolicy.optString("role", "client") in setOf("client", "both", "")
             val exits = effPolicy?.optJSONArray("exits") ?: res.data?.optJSONArray("plugin_exits")
             var firstExitId = ""
-            var firstExitVia = ""
             if (exits != null) {
                 for (i in 0 until exits.length()) {
                     val item = exits.optJSONObject(i) ?: continue
                     if (item.optBoolean("enabled", true)) {
                         firstExitId = item.optString("node_id", "")
-                        firstExitVia = item.optString("via", "")
                         if (firstExitId.isNotBlank()) break
                     }
                 }
             }
             uiHandler.post {
                 currentProxyExitId = if (enabled) firstExitId else ""
-                currentProxyExitVia = if (enabled) firstExitVia else ""
                 updateLiveProxyExitDisplay()
             }
         }
@@ -1249,46 +1248,53 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateLiveProxyExitDisplay(peersArr: JSONArray? = null): String {
         if (!::proxyExitStatusView.isInitialized || !::networkQualityView.isInitialized) return ""
-        if (currentProxyExitId.isBlank()) {
-            proxyExitStatusView.text = "未开启（直连）"
-            proxyExitStatusView.setTextColor(Color.parseColor("#64748B"))
-            networkQualityView.text = if (GnbNative.nativeIsRunning()) "直连模式" else "未连接"
-            networkQualityView.setTextColor(Color.parseColor("#64748B"))
-            currentProxyExitWanIp = ""
-            return ""
-        }
-        val name = displayNodeName(currentProxyExitId)
-        val vipPart = if (currentProxyExitVia.isNotBlank()) " ($currentProxyExitVia)" else ""
-        proxyExitStatusView.text = "$name$vipPart"
-        proxyExitStatusView.setTextColor(Color.parseColor("#0F172A"))
-
-        if (!GnbNative.nativeIsRunning()) {
-            networkQualityView.text = "未连接"
-            networkQualityView.setTextColor(Color.parseColor("#64748B"))
-            currentProxyExitWanIp = ""
+        currentProxyExitWanIp = ""
+        val running = GnbNative.nativeIsRunning()
+        val internalOnly = selectedMode == GnbRouteMode.RULE
+        val muted = Color.parseColor("#64748B")
+        displayedExit = currentProxyExitId.takeIf { it.isNotBlank() }?.let { displayNodeName(it) }.orEmpty()
+        proxyExitStatusView.text = displayedExit.ifBlank { "未开启" }
+        proxyExitStatusView.setTextColor(muted)
+        networkQualityView.setTextColor(muted)
+        if (!running || internalOnly) {
+            exitMonitor.reset()
+            networkQualityView.text = if (running) "仅内网模式" else "未连接"
             return ""
         }
         val arr = peersArr ?: runCatching { JSONArray(GnbNative.nativeGetPeersJson()) }.getOrNull()
-        var found: JSONObject? = null
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val p = arr.optJSONObject(i) ?: continue
-                if (p.optString("id", "").trim() == currentProxyExitId) {
-                    found = p
-                    break
-                }
-            }
-        }
-        val wanIp = found?.optString("wan_ip", "")?.trim().orEmpty()
-        currentProxyExitWanIp = wanIp
-        if (found == null) {
-            networkQualityView.text = "出口探测中…"
-            networkQualityView.setTextColor(Color.parseColor("#64748B"))
+        val peers = (0 until (arr?.length() ?: 0)).mapNotNull { arr?.optJSONObject(it) }
+        val now = android.os.SystemClock.uptimeMillis()
+        val tier = exitMonitor.candidates(peers.map {
+            ExitSample(it.optString("id"), it.optInt("exit_order", -1), it.optBoolean("exit_ready"),
+                it.optLong("session"), it.optLong("rx"))
+        }, now)
+        val candidate = tier.firstOrNull()
+        if (candidate == null) {
+            networkQualityView.text = if (peers.isEmpty()) "暂无链路数据" else "未启用默认出口"
             return ""
         }
+        val found = peers.first { it.optString("id") == candidate.id }
+        displayedExit = if (tier.size > 1) "${tier.size} 个同优先级候选" else displayNodeName(candidate.id)
+        proxyExitStatusView.text = displayedExit
+        proxyExitStatusView.setTextColor(Color.parseColor("#0F172A"))
+        if (!candidate.ready) {
+            networkQualityView.text = exitMonitor.pending(candidate.id, now)
+            return ""
+        }
+        if (tier.size > 1) {
+            networkQualityView.text = "同级可用 · ${tier.size} 个"
+            networkQualityView.setTextColor(Color.parseColor("#15803D"))
+            return ""
+        }
+        val wanIp = found.optString("wan_ip", "").trim()
+        currentProxyExitWanIp = wanIp
         val direct = found.optBoolean("direct", false)
         val lat = found.optLong("latency_ms", 0L)
         when {
+            found.optString("transport") == "utc_tcp" -> {
+                networkQualityView.text = "UTC · TCP"
+                networkQualityView.setTextColor(Color.parseColor("#1D4ED8"))
+            }
             direct -> {
                 networkQualityView.text = if (lat > 0) "直连 · ${lat}ms" else "直连"
                 networkQualityView.setTextColor(Color.parseColor("#15803D"))
@@ -1311,7 +1317,8 @@ class MainActivity : AppCompatActivity() {
         val online: Boolean,
         val direct: Boolean,
         val latencyMs: Long,
-        val recommended: Boolean
+        val recommended: Boolean,
+        val utc: Boolean = false
     )
 
     private fun makeExitCardView(
@@ -1394,6 +1401,33 @@ class MainActivity : AppCompatActivity() {
 
     private fun openProxyExitPicker() {
         val st = MynetAgentNative.getState()
+        if (!st.loggedIn) {
+            showExitPicker(st, null)
+            return
+        }
+        toast("正在核验出口权限…")
+        bgExec.execute {
+            val result = if (st.nodeId.isBlank()) null else LocalApiClient.accelerationExits(st.nodeId)
+            uiHandler.post {
+                if (!isFinishing && !isDestroyed && scope(st) == scope(MynetAgentNative.getState()))
+                    showExitPicker(st, result)
+            }
+        }
+    }
+
+    private fun allowedExits(result: LocalApiClient.ApiResult?): Map<String, JSONObject> {
+        val data = result?.data ?: return emptyMap()
+        if (!result.ok || data.optJSONObject("capability")?.optBoolean("effective_enabled") != true) return emptyMap()
+        val rows = data.optJSONArray("devices") ?: return emptyMap()
+        return (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }
+            .filter { it.optString("node_id").isNotBlank() }
+            .associateBy { it.optString("node_id") }
+    }
+
+    private fun JSONObject.canUseExit() = optBoolean("selectable") && optBoolean("bound", true)
+
+    private fun showExitPicker(st: AgentState, result: LocalApiClient.ApiResult?) {
+        val approved = allowedExits(result)
         val selfId = st.nodeId.trim()
         val vpnRunning = GnbNative.nativeIsRunning()
         val seenIds = HashSet<String>()
@@ -1427,7 +1461,7 @@ class MainActivity : AppCompatActivity() {
                     val direct = p.optBoolean("direct", false)
                     val lat = p.optLong("latency_ms", 0L)
                     val online = direct || p.optString("connection_status") == "relay"
-                    candidates.add(ExitCandidate(id, vip, online, direct, lat, id in gatewayPeerIds))
+                    candidates.add(ExitCandidate(id, vip, online, direct, lat, id in gatewayPeerIds, p.optString("transport") == "utc_tcp"))
                 }
             }
         }
@@ -1449,6 +1483,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        if (st.loggedIn) {
+            candidates.removeAll { it.nodeId !in approved }
+            for (i in candidates.indices) {
+                val c = candidates[i]
+                candidates[i] = c.copy(online = c.online && approved[c.nodeId]?.canUseExit() == true)
+            }
+            for ((id, row) in approved) if (id !in seenIds && id != selfId) {
+                candidates.add(ExitCandidate(id, row.optString("overlay_ip"), false, false, 0L, false))
+            }
+        }
+        val excluded = result?.data?.optJSONArray("excluded")
         val usable = candidates.filter { it.online }.sortedWith(
             compareByDescending<ExitCandidate> { it.recommended }
                 .thenByDescending { it.direct }
@@ -1470,10 +1515,11 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#0F172A"))
         })
         root.addView(TextView(this).apply {
-            text = if (vpnRunning) {
-                "优先展示具备转发能力且当前在线可达的对端节点"
-            } else {
-                "隧道尚未连接，以下为配置中的对端节点（建议连接后按在线状态选点）"
+            text = when {
+                !st.loggedIn -> "本地代理配置 · 未核验账号加速权限"
+                result?.ok != true -> "无法核验出口权限，请检查登录状态后重试"
+                approved.isEmpty() -> "暂无已授权的加速设备。普通节点可互访，但不能作为账号加速出口。"
+                else -> "仅列出当前设备获准使用的出口。连接状态由本机检测。"
             }
             textSize = 12f
             setTextColor(Color.parseColor("#64748B"))
@@ -1499,7 +1545,13 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
             val region = SplitRoutingHelper.detectRegion(this)
             bgExec.execute {
-                val res = LocalApiClient.setProxyPolicy(enabled = enable, exitNodeId = nodeId, exitVia = vip, region = region)
+                if (enable && st.loggedIn && allowedExits(LocalApiClient.accelerationExits(selfId))[nodeId.orEmpty()]?.canUseExit() != true) {
+                    uiHandler.post { toast("出口权限已变化，请重新选择") }
+                    return@execute
+                }
+                if (scope(st) != scope(MynetAgentNative.getState())) return@execute
+                val res = LocalApiClient.setProxyPolicy(enabled = enable, exitNodeId = nodeId, exitVia = vip, region = region,
+                    consumer = if (st.loggedIn) selfId else null)
                 uiHandler.post {
                     if (res.ok) {
                         refreshProxyExitStatus()
@@ -1529,7 +1581,7 @@ class MainActivity : AppCompatActivity() {
             listBox.addView(
                 makeExitCardView(
                     title = "暂无在线可用出口节点",
-                    subtitle = if (vpnRunning) "当前没有在线可达的对端节点，请等待节点上线或检查网络" else "请先同步配置或连接组网",
+                    subtitle = if (st.loggedIn) "请检查设备授权、绑定与连接状态" else if (vpnRunning) "当前没有在线可达的对端节点，请等待节点上线或检查网络" else "请先同步配置或连接组网",
                     badgeText = null,
                     badgeBg = "#E2E8F0",
                     badgeFg = "#64748B",
@@ -1540,6 +1592,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             for (c in usable) {
                 val badge = when {
+                    c.utc -> "UTC · TCP"
                     c.recommended && vpnRunning -> "推荐 · ${if (c.direct) "直连" else "中继"}"
                     c.recommended -> "推荐出口"
                     vpnRunning && c.direct -> "直连"
@@ -1551,7 +1604,7 @@ class MainActivity : AppCompatActivity() {
                 val latPart = if (c.latencyMs > 0) " · ${c.latencyMs} ms" else ""
                 listBox.addView(
                     makeExitCardView(
-                        title = displayNodeName(c.nodeId),
+                        title = approved[c.nodeId]?.optString("node_name")?.takeIf { it.isNotBlank() } ?: displayNodeName(c.nodeId),
                         subtitle = "${c.vip}$latPart · ID ${c.nodeId}",
                         badgeText = badge,
                         badgeBg = badgeBg,
@@ -1562,13 +1615,23 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        if (st.loggedIn && result?.ok == true && excluded != null) {
+            for (i in 0 until excluded.length()) {
+                val row = excluded.optJSONObject(i) ?: continue
+                listBox.addView(makeExitCardView(
+                    title = row.optString("node_name"), subtitle = row.optString("reason"),
+                    badgeText = "不可用", badgeBg = "#E2E8F0", badgeFg = "#64748B",
+                    selected = false, enabled = false
+                ))
+            }
+        }
         if (offline.isNotEmpty()) {
             val offlineHost = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
             }
             val toggleOffline = TextView(this).apply {
-                text = "离线不可用节点 (${offline.size})  ▸ 展开"
+                text = "不可用出口 (${offline.size})  ▸ 展开"
                 textSize = 12f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor("#94A3B8"))
@@ -1577,14 +1640,14 @@ class MainActivity : AppCompatActivity() {
             toggleOffline.setOnClickListener {
                 val show = offlineHost.visibility != View.VISIBLE
                 offlineHost.visibility = if (show) View.VISIBLE else View.GONE
-                toggleOffline.text = if (show) "离线不可用节点 (${offline.size})  ▾ 收起" else "离线不可用节点 (${offline.size})  ▸ 展开"
+                toggleOffline.text = if (show) "不可用出口 (${offline.size})  ▾ 收起" else "不可用出口 (${offline.size})  ▸ 展开"
             }
             for (c in offline) {
                 offlineHost.addView(
                     makeExitCardView(
-                        title = displayNodeName(c.nodeId),
-                        subtitle = "${c.vip} · 当前不可达，无法作为出口",
-                        badgeText = "离线",
+                        title = approved[c.nodeId]?.optString("node_name")?.takeIf { it.isNotBlank() } ?: displayNodeName(c.nodeId),
+                        subtitle = approved[c.nodeId]?.optString("unavailable_reason")?.takeIf { it.isNotBlank() && it != "null" } ?: "当前链路不可用",
+                        badgeText = "不可用",
                         badgeBg = "#E2E8F0",
                         badgeFg = "#64748B",
                         selected = false,
@@ -3750,11 +3813,11 @@ class MainActivity : AppCompatActivity() {
                 metaDomesticIpView.setTextColor(Color.parseColor(if (domesticIpText == "—") "#94A3B8" else "#0F172A"))
 
                 metaProxyIpRow.visibility = View.VISIBLE
-                if (currentProxyExitId.isBlank()) {
+                if (displayedExit.isBlank()) {
                     metaProxyIpView.text = "未选择"
                     metaProxyIpView.setTextColor(Color.parseColor("#94A3B8"))
                 } else {
-                    val exitName = displayNodeName(currentProxyExitId)
+                    val exitName = displayedExit
                     when {
                         !running -> {
                             metaProxyIpView.text = "未连接 ($exitName)"
@@ -3765,7 +3828,7 @@ class MainActivity : AppCompatActivity() {
                             metaProxyIpView.setTextColor(Color.parseColor("#0F172A"))
                         }
                         else -> {
-                            metaProxyIpView.text = "获取中… ($exitName)"
+                            metaProxyIpView.text = "暂无 IP ($exitName)"
                             metaProxyIpView.setTextColor(Color.parseColor("#64748B"))
                         }
                     }
@@ -3774,11 +3837,11 @@ class MainActivity : AppCompatActivity() {
             GnbRouteMode.GLOBAL -> {
                 metaDomesticIpRow.visibility = View.GONE
                 metaProxyIpRow.visibility = View.VISIBLE
-                if (currentProxyExitId.isBlank()) {
+                if (displayedExit.isBlank()) {
                     metaProxyIpView.text = "未选择"
                     metaProxyIpView.setTextColor(Color.parseColor("#94A3B8"))
                 } else {
-                    val exitName = displayNodeName(currentProxyExitId)
+                    val exitName = displayedExit
                     when {
                         !running -> {
                             metaProxyIpView.text = "未连接 ($exitName)"
@@ -3789,7 +3852,7 @@ class MainActivity : AppCompatActivity() {
                             metaProxyIpView.setTextColor(Color.parseColor("#0F172A"))
                         }
                         else -> {
-                            metaProxyIpView.text = "获取中… ($exitName)"
+                            metaProxyIpView.text = "暂无 IP ($exitName)"
                             metaProxyIpView.setTextColor(Color.parseColor("#64748B"))
                         }
                     }
@@ -4012,7 +4075,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-    private fun nodeIndicators(id: String, active: Boolean, direct: Boolean, ms: Long, rx: Long, tx: Long) =
+    private fun nodeIndicators(id: String, utc: Boolean, active: Boolean, direct: Boolean, ms: Long, rx: Long, tx: Long) =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), 0, 0, 0)
@@ -4030,6 +4093,7 @@ class MainActivity : AppCompatActivity() {
             }
             val description = when {
                 !active -> "未连接"
+                utc -> "UTC · TCP"
                 direct -> "直连"
                 else -> "中继"
             }
@@ -4100,6 +4164,7 @@ class MainActivity : AppCompatActivity() {
         val badgeText = when {
             isSelf -> "本机"
             !online -> "未连接"
+            p.optString("transport") == "utc_tcp" -> "UTC · TCP"
             direct -> "直连"
             else -> "中继"
         }
@@ -4132,7 +4197,7 @@ class MainActivity : AppCompatActivity() {
 
         rowCard.addView(leftCol)
         rowCard.addView(rightCol)
-        if (!isSelf) rowCard.addView(nodeIndicators(nodeId, online, direct, latMs, rx, tx))
+        if (!isSelf) rowCard.addView(nodeIndicators(nodeId, p.optString("transport") == "utc_tcp", online, direct, latMs, rx, tx))
         return rowCard
     }
 
@@ -4188,7 +4253,7 @@ class MainActivity : AppCompatActivity() {
         detailRow("节点 ID", nodeId.ifBlank { "-" })
         detailRow("虚拟 IP", ip)
         detailRow("设备管理", deviceLabel(nodeId))
-        if (!isSelf) detailRow("本机到此设备", when (p.optString("connection_status")) {
+        if (!isSelf) detailRow("本机到此设备", if (p.optString("transport") == "utc_tcp") "UTC · TCP" else when (p.optString("connection_status")) {
             "direct" -> "直连"
             "relay" -> "中继"
             "disconnected" -> "未连接"
