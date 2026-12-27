@@ -4,7 +4,7 @@ Android 应用通过 VpnService、JNI 和 Go Bridge 使用 MyNet GNB。只构建
 
 ## 统一源码基线
 
-开发工作区将 `mynet_android`、`mynet_gnb`、`mynet_agent` 放在同一父目录。配套验证过的 GNB 提交记录在 `gnb.revision`，开发默认编译兄弟仓库的当前源码。复现时先核对 `git -C ../mynet_gnb rev-parse HEAD` 和工作区状态。上游更新统一在 GNB 仓库集成。
+当前依赖为受管 1.7.0-beta。Gradle、CMake 和同步脚本按 `gnb.revision` 导出源码，开发机从同级 GNB 仓库读取 Git 对象。构建机使用同步后的 `.gnb-source`。仅开发调试时显式设置 `MYNET_GNB_ROOT` 指向其他源码，切换来源后全量编译。
 
 - GNB 核心、UTC 策略与 Proxy 由 `../mynet_gnb` 提供。Android 的 TUN、socket 保护、线程唤醒和 poll 循环在 `../mynet_gnb/mynet/platform/android/`。
 - `gnb_android/app/src/main/cpp/` 维护 JNI、应用状态转换和智能 DNS。JNI 在启动前通过 `gnb_android_ops_t` 注册回调，DNS 任务按连接代次隔离。CMake 将 `gnb_core`、`gnb_android_platform` 和应用代码链接成 `libgnb.so`。GNB 侧 UTC 策略已编入，独立 utcd 端点尚未嵌入。

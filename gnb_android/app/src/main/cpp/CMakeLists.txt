@@ -2,7 +2,9 @@ cmake_minimum_required(VERSION 3.22.1)
 project(gnb_android C)
 
 if(NOT MYNET_GNB_ROOT)
-    get_filename_component(MYNET_GNB_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../mynet_gnb" ABSOLUTE)
+    execute_process(COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../scripts/pinned_gnb.sh"
+        OUTPUT_VARIABLE MYNET_GNB_ROOT OUTPUT_STRIP_TRAILING_WHITESPACE
+        COMMAND_ERROR_IS_FATAL ANY)
 endif()
 if(NOT EXISTS "${MYNET_GNB_ROOT}/mynet/CMakeLists.txt")
     message(FATAL_ERROR "Missing Android driver in MYNET_GNB_ROOT=${MYNET_GNB_ROOT}")

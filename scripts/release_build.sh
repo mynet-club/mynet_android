@@ -49,7 +49,7 @@ fi
 export MYNET_ANDROID_KEYSTORE_PROPS="$PROPS"
 export ANDROID_HOME ANDROID_SDK_ROOT="$ANDROID_HOME"
 
-GNB_ROOT=${MYNET_GNB_ROOT:-$ROOT/../mynet_gnb}
+GNB_ROOT=${MYNET_GNB_ROOT:-$(sh "$ROOT/scripts/pinned_gnb.sh")}
 [ -d "$GNB_ROOT" ] || {
   echo "✗ 缺少 GNB 源码目录: $GNB_ROOT（可通过 MYNET_GNB_ROOT 指定）" >&2
   exit 1

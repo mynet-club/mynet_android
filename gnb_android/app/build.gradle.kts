@@ -49,7 +49,9 @@ android {
             cmake {
                 cFlags += listOf("-DGNB_ANDROID_BUILD=1")
                 val gnbRoot = System.getenv("MYNET_GNB_ROOT")
-                    ?: rootProject.file("../../mynet_gnb").canonicalPath
+                    ?: providers.exec {
+                        commandLine("sh", rootProject.file("../scripts/pinned_gnb.sh"))
+                    }.standardOutput.asText.get().trim()
                 // rsync -a can replace headers with older mtimes. Include the
                 // worker queue ABI in the native build key for every object.
                 val queue = file("$gnbRoot/src/gnb_worker_queue_data.h")
