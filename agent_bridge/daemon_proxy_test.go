@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/mynet-club/mynet_agent/mobilebridge"
 	"github.com/mynet-club/mynet_agent/mynet"
 	"github.com/mynet-club/mynet_agent/mynetd/localapi"
 	"github.com/mynet-club/mynet_agent/shared/config"
@@ -98,8 +99,7 @@ func TestSmartDNSMatcher(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(localDir, "custom_proxy_domains.txt"), []byte("mycorp.internal\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(localDir, "custom_direct_domains.txt"), []byte("google.com\n"), 0o644)
 
-	m := &smartDNSMatcher{homeDir: home}
-	m.loadBaseline(fallbackProxyDomains)
+	m := mobilebridge.NewMatcher(home)
 	cp, cd, _ := m.ReloadCustom()
 	if cp != 1 || cd != 1 {
 		t.Fatalf("unexpected counts cp=%d cd=%d", cp, cd)

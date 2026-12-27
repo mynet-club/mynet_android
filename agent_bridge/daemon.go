@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/mynet-club/mynet_agent/mobilebridge"
 	"github.com/mynet-club/mynet_agent/mynet"
 	"github.com/mynet-club/mynet_agent/mynetd"
 	"github.com/mynet-club/mynet_agent/mynetd/embedded"
@@ -13,7 +14,6 @@ import (
 	"github.com/mynet-club/mynet_agent/shared/config"
 	"github.com/mynet-club/mynet_agent/shared/creds"
 	"github.com/mynet-club/mynet_agent/shared/logger"
-	"github.com/mynet-club/mynet_agent/shared/proxysync"
 	"github.com/mynet-club/mynet_agent/shared/utils"
 )
 
@@ -91,18 +91,11 @@ func (a *mobileAgent) Start(homeDir, defaultGateway, deviceName string) error {
 		Listen: mynetd.DefaultLocalAPI,
 	})
 	api.Ops = a.opsForLocalAPI
-	api.DeviceFingerprint = creds.DeviceFingerprint
-	api.ProxyLoad = config.LoadProxyIntent
-	api.ProxySave = config.SaveProxyIntent
-	api.ProxySyncPlugin = proxysync.SyncPluginProxyFromPolicy
-	api.ProxyPluginExits = proxysync.PluginExits
+	mobilebridge.BindLocalAPI(api, &a.control)
 	api.SaveLoginSession = func(sess localapi.LoginSession) error {
 		return a.control.Change(func() error {
 			return creds.SaveCredential(&sess)
 		})
-	}
-	api.GatewayStatus = func() map[string]any {
-		return embedded.GatewayStatusMap(a.control.Status())
 	}
 	if err := api.Start(); err != nil {
 		return fmt.Errorf("start localapi: %w", err)
