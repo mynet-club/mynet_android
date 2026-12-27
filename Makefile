@@ -3,7 +3,7 @@ NDK_HOME ?= $(ANDROID_HOME)/ndk/27.2.12479018
 READELF := $(NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
 ZIPALIGN := $(shell ls -d $(ANDROID_HOME)/build-tools/*/zipalign 2>/dev/null | tail -n 1)
 APK_OUT := gnb_android/app/build/outputs/apk/debug/app-debug.apk
-DIST_APK := dist/gnb-android-1.6.9-debug.apk
+DIST_APK := dist/gnb-android-1.7.0-beta-debug.apk
 # verify-16k 默认校验调试包；发版时用 APK_TO_CHECK=<release apk> make verify-16k
 APK_TO_CHECK ?= $(DIST_APK)
 GO_EXTLD := -extldflags "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
@@ -26,11 +26,14 @@ build: agent-bridge
 
 verify-16k:
 	@echo "==> Verifying 16KB ELF LOAD alignment (arm64-v8a)..."
-	@for so in gnb_android/app/src/main/jniLibs/arm64-v8a/libmynet_agent.so \
-	           gnb_android/app/build/intermediates/stripped_native_libs/debug/stripDebugDebugSymbols/out/lib/arm64-v8a/libgnb.so; do \
-	  echo "  Checking $$so"; \
-	  bad=$$($(READELF) -l "$$so" | awk '/^[[:space:]]*LOAD/ { if ($$NF != "0x4000") print $$0 }'); \
-	  if [ -n "$$bad" ]; then echo "ERROR: $$so has non-16KB LOAD segment:\n$$bad" >&2; exit 1; fi; \
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -r "$$tmp"' EXIT; \
+	libs="libgnb.so libmynet_agent.so"; \
+	if [ -n "$${MYNET_UTC_ROOT:-}" ] || unzip -Z1 "$(APK_TO_CHECK)" | grep -qx lib/arm64-v8a/libutcd.so; then libs="$$libs libutcd.so"; fi; \
+	for so in $$libs; do \
+	  echo "  Checking packaged $$so"; \
+	  unzip -p "$(APK_TO_CHECK)" "lib/arm64-v8a/$$so" >"$$tmp/$$so"; \
+	  $(READELF) -l "$$tmp/$$so" >"$$tmp/headers"; \
+	  awk '/^[[:space:]]*LOAD/ { n++; if ($$NF != "0x4000") bad=1 } END { exit (!n || bad) }' "$$tmp/headers"; \
 	done
 	@echo "==> Verifying APK 16KB zipalign..."
 	@$(ZIPALIGN) -c -P 16 4 $(APK_TO_CHECK)

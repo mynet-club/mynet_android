@@ -2,10 +2,10 @@
 set -euo pipefail
 
 BUILD_HOST="${BUILD_HOST:-root@192.168.100.20}"
-REMOTE_APK="/opt/mynet-club/mynet_android/dist/gnb-android-1.6.9-debug.apk"
+REMOTE_APK="/opt/mynet-club/mynet_android/dist/gnb-android-1.7.0-beta-debug.apk"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-LOCAL_APK="${REPO_DIR}/dist/gnb-android-1.6.9-debug.apk"
+LOCAL_APK="${REPO_DIR}/dist/gnb-android-1.7.0-beta-debug.apk"
 PKG="club.mynet.gnb"
 CONF_REMOTE="/sdcard/Android/data/${PKG}/files/conf"
 

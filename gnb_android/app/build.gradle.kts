@@ -10,7 +10,7 @@ plugins {
 // versionCode 单调递增、不可回退（Android 用新包覆盖旧包的唯一依据）。
 val verName: String = (findProperty("verName") as String?)
     ?: System.getenv("MYNET_ANDROID_VERSION_NAME")
-    ?: "1.6.9"
+    ?: "1.7.0-beta"
 val verCode: Int = ((findProperty("verCode") as String?)
     ?: System.getenv("MYNET_ANDROID_VERSION_CODE")
     ?: "2").toInt()

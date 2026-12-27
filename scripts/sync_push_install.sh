@@ -10,8 +10,8 @@ set -euo pipefail
 BUILD_HOST="${BUILD_HOST:-root@192.168.100.20}"
 REMOTE_REPO="/opt/mynet-club/mynet_android"
 LOCAL_REPO="/Users/arthur/Devel/WorkSpaceAI/mynet-club/mynet_android"
-REMOTE_APK="${REMOTE_REPO}/dist/gnb-android-1.6.9-debug.apk"
-LOCAL_APK="${LOCAL_REPO}/dist/gnb-android-1.6.9-debug.apk"
+REMOTE_APK="${REMOTE_REPO}/dist/gnb-android-1.7.0-beta-debug.apk"
+LOCAL_APK="${LOCAL_REPO}/dist/gnb-android-1.7.0-beta-debug.apk"
 
 DO_INSTALL=0
 DO_PUSH=0
