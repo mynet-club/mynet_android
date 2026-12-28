@@ -26,7 +26,9 @@ object GnbNative {
             return false
         }
         return try {
-            svc.protect(fd)
+            if (!svc.protect(fd)) return false
+            (svc as? GnbVpnService)?.bindTransport(fd)
+            true
         } catch (e: Exception) {
             Log.e(TAG, "protectSocketFromNative(fd=$fd) threw exception", e)
             false

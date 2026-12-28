@@ -166,22 +166,40 @@ static void signal_alrm_handler(int signum) {
     (void)signum;
 }
 
-static handoff_watch unanswered_requests;
+static handoff_window unanswered_requests;
+static peer_watch stalled_peers;
+
+unsigned mynet_android_peer_missed(uint32_t addr) {
+    return peer_missed(&stalled_peers, addr, (uint32_t)(monotonic_now_ms() / 1000));
+}
 static _Atomic int64_t last_request_ms;
+static int64_t watch_until_ms;
 
 static int observe_read(int fd, void *packet, size_t length) {
     if (mynet_smart_dns_consume(fd, packet, length)) return 1;
     if (mobile_expects_reply(packet, length)) {
         int64_t now = monotonic_now_ms();
-        if (now - atomic_exchange(&last_request_ms, now) > 4000)
-            atomic_store(&unanswered_requests, 0);
-        handoff_request(&unanswered_requests, packet, length);
+        uint32_t dst;
+        memcpy(&dst, (const uint8_t *)packet + 16, sizeof dst);
+        peer_request(&stalled_peers, dst, (uint32_t)(now / 1000));
+        if (atomic_load(&unanswered_requests.disarmed)) return 0;
+        atomic_store(&last_request_ms, now);
+        if (now > watch_until_ms) {
+            atomic_store(&unanswered_requests.disarmed, 1);
+            return 0;
+        }
+        window_request(&unanswered_requests, packet, length);
     }
     return 0;
 }
 
 static int observe_write(const void *packet, size_t length, void *tmp, size_t capacity) {
-    handoff_delivery(&unanswered_requests, packet, length);
+    if (length >= 20 && (*(const uint8_t *)packet >> 4) == 4) {
+        uint32_t src;
+        memcpy(&src, (const uint8_t *)packet + 12, sizeof src);
+        peer_reply(&stalled_peers, src);
+    }
+    window_delivery(&unanswered_requests, packet, length);
     return mynet_smart_dns_rewrite(packet, length, tmp, capacity);
 }
 
@@ -189,7 +207,7 @@ JNIEXPORT jint JNICALL
 Java_club_mynet_gnb_GnbNative_nativeUnansweredRequests(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     if (monotonic_now_ms() - atomic_load(&last_request_ms) > 4000) return 0;
-    return (jint)(uint32_t)atomic_load(&unanswered_requests);
+    return window_unanswered(&unanswered_requests);
 }
 
 static int jni_protect_socket(int fd) {
@@ -392,7 +410,9 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
         .consume_read = observe_read,
         .rewrite_write = observe_write,
     };
-    atomic_store(&unanswered_requests, 0);
+    window_reset(&unanswered_requests);
+    for (size_t i = 0; i < 32; ++i) atomic_store(&stalled_peers.slot[i], 0);
+    atomic_store(&last_request_ms, 0);
     gnb_android_set_ops(&ops);
     gnb_android_set_tun_fd((int)tunFd);
 
@@ -507,8 +527,11 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
                           (uint64_t)core->now_timeval.tv_usec;
     core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_START;
 
+    watch_until_ms = monotonic_now_ms() + 40000;
     prepare_default_exits(useExits);
-    mobile_restore_hops(&handoff, core);
+    size_t saved = handoff.count;
+    size_t restored = mobile_restore_hops(&handoff, core);
+    LOGI("handoff relay entries restored=%zu saved=%zu", restored, saved);
     gnb_core_start(core);
 
     g_gnb_core = core;

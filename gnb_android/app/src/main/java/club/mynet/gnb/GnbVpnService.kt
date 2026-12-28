@@ -430,6 +430,8 @@ class GnbVpnService : VpnService() {
         attachedProfile = profile
         tunInterface = pfd
         Log.i(TAG, "TUN reused=$reuse")
+        if (networkCallback == null) registerNetworkMonitor()
+        runCatching { setUnderlyingNetworks(activeNetwork?.let { arrayOf(it) }) }
         GnbNative.attachVpnService(this)
         GnbNative.nativeSetSmartDns(useSmartDns, overseasDns)
 
@@ -455,11 +457,12 @@ class GnbVpnService : VpnService() {
         lastStartAtMs = SystemClock.elapsedRealtime()
         autoReconnectAttempts = 0
 
-        runCatching { setUnderlyingNetworks(null) }
-        writeStatus(formatStatus(GnbNative.nativeGetStatusSummary()))
-        if (networkCallback == null) {
-            registerNetworkMonitor()
+        val summary = GnbNative.nativeGetStatusSummary()
+        if (isReconnecting && summary.startsWith("RUNNING")) {
+            pushStatsToAgent(summary, controlGeneration)
+            runCatching { MynetAgentNative.nativeNetworkRebound(controlGeneration) }
         }
+        writeStatus(formatStatus(summary))
         startStatusReporter()
         updateNotification("已连接 · ${spec.localIpv4} · $modeCn")
         MyNetTileService.requestRefresh(this)
@@ -506,6 +509,22 @@ class GnbVpnService : VpnService() {
         Log.i(TAG, "MyNet stopped in ${SystemClock.elapsedRealtime() - stopBegin}ms")
     }
 
+    // protect() excludes the tunnel but does not select the new bearer.
+    // Only bind transport sockets, never the process or unrelated apps.
+    internal fun bindTransport(fd: Int) {
+        val network = activeNetwork ?: return
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val caps = cm.getNetworkCapabilities(network) ?: return
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) return
+        try {
+            ParcelFileDescriptor.fromFd(fd).use { network.bindSocket(it.fileDescriptor) }
+            Log.i(TAG, "GNB socket bound to physical network $network")
+        } catch (e: java.io.IOException) {
+            Log.w(TAG, "Physical network changed during bind, retaining protected socket", e)
+        }
+    }
+
     private fun registerNetworkMonitor() {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         availableNetworks.clear()
@@ -514,17 +533,37 @@ class GnbVpnService : VpnService() {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
-        // Android reports every preexisting bearer in arbitrary order. Seed
-        // the preferred one so a cellular callback cannot displace Wi-Fi.
-        @Suppress("DEPRECATION")
-        val initial = cm.allNetworks.filter { network ->
-            val caps = cm.getNetworkCapabilities(network)
-            caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        fun path(network: Network): PhysicalPath? {
+            val caps = cm.getNetworkCapabilities(network) ?: return null
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null
+            return PhysicalPath(
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            )
         }
-        activeNetwork = initial.firstOrNull {
-            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        } ?: cm.activeNetwork?.takeIf { it in initial } ?: initial.firstOrNull()
+        @Suppress("DEPRECATION")
+        val initial = cm.allNetworks.filter { path(it) != null }
+        availableNetworks.addAll(initial)
+        activeNetwork = preferredNetwork(initial, cm.activeNetwork, ::path)
+
+        fun reselect() {
+            val prev = activeNetwork
+            val next = preferredNetwork(availableNetworks, prev, ::path)
+            if (prev == next) return
+            activeNetwork = next
+            val wasLost = networkWasLost
+            networkWasLost = next == null
+            runCatching { setUnderlyingNetworks(next?.let { arrayOf(it) }) }
+            Log.i(TAG, "Physical network changed: $prev -> $next")
+            if (next == null) {
+                reconnectTask?.cancel(false)
+                reconnectTask = null
+            } else if ((wasLost || prev != null) && GnbNative.nativeIsRunning()) {
+                scheduleAutoReconnect("物理网络切换 ($prev -> $next)")
+            }
+        }
         val cellular = CellularAddresses<Network>()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
@@ -535,7 +574,7 @@ class GnbVpnService : VpnService() {
                         (it.address as? java.net.Inet4Address)?.hostAddress
                     }.toSet()
                     if (cellular.changed(network, addresses) && activeNetwork == network && GnbNative.nativeIsRunning()) {
-                        scheduleAutoReconnect("蜂窝 IPv4 更新 ($network)")
+                        scheduleAutoReconnect("蜂窝 IPv4 更新 ($network)", leaseChanged = true)
                     }
                 }
             }
@@ -543,31 +582,16 @@ class GnbVpnService : VpnService() {
             override fun onAvailable(network: Network) {
                 vpnExec.execute {
                     if (destroyed || networkCallback !== this) return@execute
-                    val caps = cm.getNetworkCapabilities(network)
-                    if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@execute
                     availableNetworks.add(network)
-                    val prev = activeNetwork
-                    val isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                    val prevIsWifi = prev?.let {
-                        cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-                    } ?: false
+                    reselect()
+                }
+            }
 
-                    // 优先选择 Wi-Fi；或者之前断网/无活跃网时立即接管；或同级新网络到来时切换
-                    val shouldSwitch = (prev == null) || (prev != network && (isWifi || !prevIsWifi))
-                    if (!shouldSwitch) {
-                        Log.i(TAG, "Secondary physical network available: $network (keeping $prev)")
-                        return@execute
-                    }
-                    activeNetwork = network
-                    val wasLost = networkWasLost
-                    networkWasLost = false
-                    runCatching { setUnderlyingNetworks(null) }
-                    Log.i(TAG, "Physical network available: $network (prev=$prev wasLost=$wasLost pool=${availableNetworks.size})")
-
-                    if (GnbNative.nativeIsRunning() && (wasLost || (prev != null && prev != network))) {
-                        val reason = if (wasLost) "断网恢复 ($network)" else "物理网络切换 ($prev -> $network)"
-                        scheduleAutoReconnect(reason)
-                    }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                vpnExec.execute {
+                    if (destroyed || networkCallback !== this || network !in availableNetworks) return@execute
+                    // Re-read the latest snapshot in case validation changed while queued.
+                    reselect()
                 }
             }
 
@@ -576,29 +600,7 @@ class GnbVpnService : VpnService() {
                     if (destroyed || networkCallback !== this) return@execute
                     cellular.lost(network)
                     availableNetworks.remove(network)
-                    if (activeNetwork != network) return@execute
-
-                    // 若当前活跃网络断开（如关闭 Wi-Fi），优先切换到集合中剩余可用的物理网络（如 5G/LTE）
-                    val fallback = availableNetworks.firstOrNull { cand ->
-                        val c = cm.getNetworkCapabilities(cand)
-                        c != null && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                            c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    }
-                    if (fallback != null) {
-                        activeNetwork = fallback
-                        networkWasLost = false
-                        runCatching { setUnderlyingNetworks(null) }
-                        Log.i(TAG, "Primary network lost ($network), failing over to $fallback")
-                        if (GnbNative.nativeIsRunning()) {
-                            scheduleAutoReconnect("网络回切 ($network -> $fallback)")
-                        }
-                    } else {
-                        activeNetwork = null
-                        networkWasLost = true
-                        reconnectTask?.cancel(false)
-                        runCatching { setUnderlyingNetworks(null) }
-                        Log.w(TAG, "All physical networks lost (last=$network)")
-                    }
+                    reselect()
                 }
             }
         }
@@ -606,7 +608,7 @@ class GnbVpnService : VpnService() {
         runCatching { cm.registerNetworkCallback(request, cb) }.onFailure { networkCallback = null }
     }
 
-    private fun scheduleAutoReconnect(reason: String) {
+    private fun scheduleAutoReconnect(reason: String, leaseChanged: Boolean = false) {
         if (userStopped || destroyed) return
         // Coalesce real changes during startup instead of losing the final bearer.
         val guardLeft = AUTO_RECONNECT_GUARD_MS - (SystemClock.elapsedRealtime() - lastStartAtMs)
@@ -618,7 +620,14 @@ class GnbVpnService : VpnService() {
         val tunnel = tunInterface ?: return
         val target = activeNetwork ?: return
         val epoch = pollEpoch
-        val delayMs = maxOf(guardLeft, 1500L shl autoReconnectAttempts.coerceAtMost(2))
+        val settled = getSystemService(ConnectivityManager::class.java)?.getNetworkCapabilities(target)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        val debounce = when {
+            !settled -> 1500L
+            leaseChanged -> 300L
+            else -> 600L
+        }
+        val delayMs = maxOf(guardLeft, debounce shl autoReconnectAttempts.coerceAtMost(2))
         Log.i(TAG, "Scheduling auto reconnect #${autoReconnectAttempts + 1} in ${delayMs}ms ($reason)")
         reconnectTask = scheduler.schedule({
             if (!destroyed && !userStopped && activeNetwork != null && GnbNative.nativeIsRunning()) {
@@ -642,15 +651,18 @@ class GnbVpnService : VpnService() {
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return
         val epoch = pollEpoch
         val recovery = CellularRecovery(SystemClock.elapsedRealtime())
-        for (delay in 2L..16L step 2) {
+        for (delay in 2L..40L step 2) {
             scheduler.schedule({
                 if (destroyed || userStopped || tunInterface !== tunnel) return@schedule
                 enqueue("handoff_check", 0) {
-                    if (userStopped || epoch != pollEpoch || tunInterface !== tunnel || activeNetwork != target ||
+                    if (recovery.finished || userStopped || epoch != pollEpoch || tunInterface !== tunnel || activeNetwork != target ||
                         reconnectTask != null || !GnbNative.nativeIsRunning()) return@enqueue
-                    if (!recovery.sample(SystemClock.elapsedRealtime(), GnbNative.nativeUnansweredRequests())) return@enqueue
-                    if (cm.getNetworkCapabilities(target)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true ||
-                        GnbNative.nativeUtcState() > GnbNative.UTC_IDLE || GnbNative.nativeUnansweredRequests() < 3) return@enqueue
+                    val pending = GnbNative.nativeUnansweredRequests()
+                    val empty = delay == 4L && emptyReboundPath(GnbNative.nativeGetStatusSummary())
+                    if (delay <= 8L || pending > 0) Log.i(TAG, "handoff t=$delay pending=$pending empty=$empty")
+                    val valid = cm.getNetworkCapabilities(target)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+                    if (!recovery.sample(SystemClock.elapsedRealtime(), if (valid) pending else 0, empty)) return@enqueue
+                    if (GnbNative.nativeUtcState() > GnbNative.UTC_IDLE || GnbNative.nativeUnansweredRequests() < 3) return@enqueue
                     restartGnbInPlace(activeMode, "换网后持续无回包，单次重连")
                 }
             }, delay, TimeUnit.SECONDS)
@@ -700,8 +712,8 @@ class GnbVpnService : VpnService() {
                 val raw = GnbNative.nativeGetStatusSummary()
                 if (epoch != pollEpoch || tunInterface !== tunnel || userStopped) return@schedule
                 pushStatsToAgent(raw, generation)
-                // Wait for the new TUN to publish its first traffic demand before
-                // advertising the network epoch. Never wake a retired session.
+                // Retry after first traffic if startup status was busy or the
+                // five-second Agent heartbeat limiter coalesced a fast rebind.
                 if (rebound && !userStopped && tunInterface === tunnel && raw.startsWith("RUNNING")) {
                     MynetAgentNative.nativeNetworkRebound(generation)
                 }

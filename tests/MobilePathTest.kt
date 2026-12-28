@@ -1,6 +1,38 @@
 package club.mynet.gnb
 
 fun main() {
+    val paths = linkedMapOf(1 to PhysicalPath(true, false), 2 to PhysicalPath(false, true))
+    fun select(current: Int?) = preferredNetwork(paths.keys, current) { paths[it] }
+    check(select(null) == 1 && select(2) == 1)
+    paths[2] = PhysicalPath(true, true)
+    check(select(1) == 2)
+    paths[3] = PhysicalPath(true, true)
+    check(select(3) == 3)
+    paths.remove(3)
+    paths[2] = PhysicalPath(false, true)
+    check(select(2) == 1)
+    paths.remove(1)
+    check(select(1) == 2)
+    paths.clear()
+    check(select(2) == null)
+    check(preferredNetwork(listOf(1, 2), 1) { if (it == 1) null else PhysicalPath(true, false) } == 2)
+
+    val summary = "RUNNING | uuid=1 | ip=10.0.0.1 | peers=0/15 online | rx=0B tx=120B"
+    check(emptyReboundPath(summary))
+    for (s in listOf("STOPPED", summary.replace("0/15", "0/0"), summary.replace("0/15", "1/15"),
+        summary.replace("rx=0", "rx=1"))) check(!emptyReboundPath(s))
+    val early = CellularRecovery(0)
+    check(!early.sample(2000, 2) && early.sample(4000, 4, true))
+    check(!early.sample(6000, 6, true))
+    val idle = CellularRecovery(0)
+    check(!idle.sample(2000, 0) && !idle.sample(4000, 0, true))
+    val sustained = CellularRecovery(0)
+    check(!sustained.sample(2000, 1) && !sustained.sample(4000, 3))
+    check(!sustained.sample(6000, 4) && sustained.sample(8000, 5))
+    val delayed = CellularRecovery(0)
+    check(!delayed.sample(18000, 0))
+    check(!delayed.sample(20000, 1) && !delayed.sample(22000, 2))
+    check(!delayed.sample(24000, 3) && delayed.sample(26000, 4))
     val lost = CellularRecovery(0)
     check(!lost.sample(4000, 1) && !lost.sample(8000, 3) && lost.sample(12000, 4))
     check(!lost.sample(16000, 5))
