@@ -34,6 +34,11 @@ verify-16k:
 	  unzip -p "$(APK_TO_CHECK)" "lib/arm64-v8a/$$so" >"$$tmp/$$so"; \
 	  $(READELF) -l "$$tmp/$$so" >"$$tmp/headers"; \
 	  awk '/^[[:space:]]*LOAD/ { n++; if ($$NF != "0x4000") bad=1 } END { exit (!n || bad) }' "$$tmp/headers"; \
+	done; \
+	$(READELF) --dyn-syms -W "$$tmp/libmynet_agent.so" >"$$tmp/symbols"; \
+	for sym in MynetUTCPrepareV2 MynetUTCTickV2 MynetUTCStopV2 MynetAgentNetworkRebound; do \
+	  awk -v name="$$sym" '$$7 != "UND" && $$5 == "GLOBAL" && $$8 == name { found=1 } END { exit !found }' "$$tmp/symbols" || \
+	    { echo "Missing Agent export $$sym in APK. Rebuild agent-bridge." >&2; exit 1; }; \
 	done
 	@echo "==> Verifying APK 16KB zipalign..."
 	@$(ZIPALIGN) -c -P 16 4 $(APK_TO_CHECK)
