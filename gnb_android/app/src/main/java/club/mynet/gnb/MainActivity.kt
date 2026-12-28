@@ -3744,8 +3744,9 @@ class MainActivity : AppCompatActivity() {
                 lastBtnBgState = "RED"
             }
         } else if (running) {
-            connectBadgeView.text = "● 已连接"
-            connectBadgeView.setTextColor(Color.parseColor("#16A34A"))
+            val waiting = GnbNative.nativeUnansweredRequests() >= 3
+            connectBadgeView.text = if (waiting) "● 目标暂未回包" else "● 隧道已连接"
+            connectBadgeView.setTextColor(Color.parseColor(if (waiting) "#D97706" else "#16A34A"))
             connectToggleBtn.text = "断开连接"
             if (lastBtnBgState != "RED") {
                 connectToggleBtn.setTextColor(Color.parseColor("#B42342"))

@@ -625,7 +625,7 @@ class GnbVpnService : VpnService() {
                 enqueue(ACTION_RECONNECT, 0) {
                     if (!userStopped && epoch == pollEpoch && tunInterface === tunnel && activeNetwork == target && GnbNative.nativeIsRunning()) {
                         autoReconnectAttempts++
-                        if (restartGnbInPlace(activeMode, reason)) checkCellularRecovery(target)
+                        if (restartGnbInPlace(activeMode, reason)) checkHandoffRecovery(target)
                     }
                 }
             }
@@ -633,23 +633,25 @@ class GnbVpnService : VpnService() {
     }
 
     // Only an actual handoff can arm this one-shot check. Never restart a
-    // healthy tunnel, a managed UTC transport or an idle cellular session.
-    private fun checkCellularRecovery(target: Network) {
+    // healthy tunnel, a managed UTC transport or an idle session.
+    private fun checkHandoffRecovery(target: Network) {
         val cm = getSystemService(ConnectivityManager::class.java) ?: return
         val tunnel = tunInterface ?: return
-        if (cm.getNetworkCapabilities(target)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) != true) return
+        val caps = cm.getNetworkCapabilities(target) ?: return
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return
         val epoch = pollEpoch
         val recovery = CellularRecovery(SystemClock.elapsedRealtime())
-        for (delay in listOf(4L, 8L, 12L)) {
+        for (delay in 2L..16L step 2) {
             scheduler.schedule({
                 if (destroyed || userStopped || tunInterface !== tunnel) return@schedule
-                enqueue("cellular_check", 0) {
+                enqueue("handoff_check", 0) {
                     if (userStopped || epoch != pollEpoch || tunInterface !== tunnel || activeNetwork != target ||
                         reconnectTask != null || !GnbNative.nativeIsRunning()) return@enqueue
                     if (!recovery.sample(SystemClock.elapsedRealtime(), GnbNative.nativeUnansweredRequests())) return@enqueue
                     if (cm.getNetworkCapabilities(target)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true ||
-                        GnbNative.nativeUtcState() > GnbNative.UTC_IDLE || GnbNative.nativeUnansweredRequests() < 0) return@enqueue
-                    restartGnbInPlace(activeMode, "蜂窝切换后持续无回包，单次重连")
+                        GnbNative.nativeUtcState() > GnbNative.UTC_IDLE || GnbNative.nativeUnansweredRequests() < 3) return@enqueue
+                    restartGnbInPlace(activeMode, "换网后持续无回包，单次重连")
                 }
             }, delay, TimeUnit.SECONDS)
         }

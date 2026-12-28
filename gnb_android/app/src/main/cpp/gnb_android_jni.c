@@ -25,7 +25,7 @@
 #include "gnb.h"
 #include "gnb_version.h"
 #include "gnb_android.h"
-#include "mobile_traffic.h"
+#include "handoff_watch.h"
 #include "mynet_smart_dns.h"
 #include "gnb_core.h"
 #include "gnb_extensions.h"
@@ -166,28 +166,30 @@ static void signal_alrm_handler(int signum) {
     (void)signum;
 }
 
-// Count only traffic which expects a reply, even if there is no next hop
-// yet. Stop tracking as soon as any payload has reached the TUN write hook.
-static _Atomic int unanswered_requests;
+static handoff_watch unanswered_requests;
+static _Atomic int64_t last_request_ms;
 
 static int observe_read(int fd, void *packet, size_t length) {
     if (mynet_smart_dns_consume(fd, packet, length)) return 1;
-    int count = atomic_load_explicit(&unanswered_requests, memory_order_relaxed);
-    if (count >= 0 && count < INT32_MAX && mobile_expects_reply(packet, length))
-        atomic_compare_exchange_strong(&unanswered_requests, &count, count + 1);
+    if (mobile_expects_reply(packet, length)) {
+        int64_t now = monotonic_now_ms();
+        if (now - atomic_exchange(&last_request_ms, now) > 4000)
+            atomic_store(&unanswered_requests, 0);
+        handoff_request(&unanswered_requests, packet, length);
+    }
     return 0;
 }
 
 static int observe_write(const void *packet, size_t length, void *tmp, size_t capacity) {
-    if (atomic_load_explicit(&unanswered_requests, memory_order_relaxed) >= 0)
-        atomic_store(&unanswered_requests, -1);
+    handoff_delivery(&unanswered_requests, packet, length);
     return mynet_smart_dns_rewrite(packet, length, tmp, capacity);
 }
 
 JNIEXPORT jint JNICALL
 Java_club_mynet_gnb_GnbNative_nativeUnansweredRequests(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
-    return atomic_load(&unanswered_requests);
+    if (monotonic_now_ms() - atomic_load(&last_request_ms) > 4000) return 0;
+    return (jint)(uint32_t)atomic_load(&unanswered_requests);
 }
 
 static int jni_protect_socket(int fd) {
@@ -219,6 +221,8 @@ static int jni_protect_socket(int fd) {
 }
 
 #include "mobile_exit.h"
+#include "mobile_handoff.h"
+static mobile_handoff handoff;
 
 static unsigned short exit_order[GNB_PROXY_MAX_EXITS];
 static uint64_t session_start;
@@ -504,6 +508,7 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
     core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_START;
 
     prepare_default_exits(useExits);
+    mobile_restore_hops(&handoff, core);
     gnb_core_start(core);
 
     g_gnb_core = core;
@@ -542,6 +547,7 @@ Java_club_mynet_gnb_GnbNative_nativeStop(JNIEnv *env, jclass clazz, jint fd) {
     pthread_mutex_lock(&g_state_lock);
     while (bootstrapping) pthread_cond_wait(&bootstrap_done, &g_state_lock);
     stop_begin_ms = monotonic_now_ms();
+    handoff.count = 0;
     stopping_fd = fd;
     gnb_android_set_tun_fd(-1);
     if (!atomic_load(&g_running) && NULL == g_gnb_core) {
@@ -568,6 +574,7 @@ Java_club_mynet_gnb_GnbNative_nativeStop(JNIEnv *env, jclass clazz, jint fd) {
     pthread_mutex_lock(&g_state_lock);
     if (NULL != core) {
         gnb_core_stop(core);
+        if (fd < 0) mobile_save_hops(&handoff, core);
         gnb_core_release(core);
     }
     g_gnb_core = NULL;

@@ -52,7 +52,7 @@ internal class ExitMonitor {
     }
 }
 
-// Three consecutive samples only. A delivery terminates observation for
+// Three consecutive samples only. A matching delivery resets the count for
 // this tunnel. Slow callbacks after sleep cannot trigger a late rebind.
 internal class CellularRecovery(private val start: Long) {
     private var previous = 0
