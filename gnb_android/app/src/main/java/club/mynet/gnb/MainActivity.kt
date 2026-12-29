@@ -3039,7 +3039,10 @@ class MainActivity : AppCompatActivity() {
 
         val pkgInfo = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
         val verName = pkgInfo?.versionName ?: "1.0"
-        val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo?.longVersionCode ?: 0L else 0L
+        @Suppress("DEPRECATION")
+        val verCode = pkgInfo?.let {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) it.longVersionCode else it.versionCode.toLong()
+        }
         val region = SplitRoutingHelper.detectRegion(this)
         col.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3053,12 +3056,16 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dp(8), 0, dp(4))
             })
             addView(TextView(this@MainActivity).apply {
-                text = "v$verName  ($verCode)"
+                text = "v$verName" + (verCode?.let { "  ($it)" } ?: "")
                 setTextColor(Color.parseColor("#DFEDFF"))
             })
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
         listOf(
-            "数据面" to "OpenGNB 1.6.9 + P2 Proxy",
+            "本机服务 Agent" to getString(R.string.mynet_version_agent),
+            "组网内核 GNB" to getString(R.string.mynet_version_gnb),
+            "组网协议" to getString(R.string.mynet_version_gnb_protocol),
+            "加速引擎 UTC" to getString(R.string.mynet_version_utc),
+            "升级方式" to "内嵌组件随应用更新。请从原安装渠道获取新版，并按系统提示确认安装。",
             "当前区域" to if (region == "international") "海外 (international)" else "中国大陆 (domestic)",
             "智能 DNS" to "198.18.0.53 · 国内直连 / 海外走出口"
         ).forEachIndexed { i, (name, value) ->

@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.util.Properties
 import java.security.MessageDigest
 
@@ -6,14 +7,20 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Version labels describe the selected release inputs, not a separate mobile updater.
+val releaseInputs = JsonSlurper().parseText(
+    providers.fileContents(rootProject.layout.projectDirectory.file("../release-inputs.json")).asText.get()
+) as Map<*, *>
+val componentVersions = releaseInputs["components"] as Map<*, *>
+
 // ── 版本号：发版由 CI/脚本用 -PverName= / -PverCode= 注入，日常构建走默认值 ──
 // versionCode 单调递增、不可回退（Android 用新包覆盖旧包的唯一依据）。
 val verName: String = (findProperty("verName") as String?)
     ?: System.getenv("MYNET_ANDROID_VERSION_NAME")
-    ?: "1.7.0-beta"
+    ?: (releaseInputs["version"] as String)
 val verCode: Int = ((findProperty("verCode") as String?)
     ?: System.getenv("MYNET_ANDROID_VERSION_CODE")
-    ?: "2").toInt()
+    ?: (releaseInputs["build"] as Number).toString()).toInt()
 
 // ── 签名材料不入库：由发版机上的 keystore.properties 提供 ──
 //   MYNET_ANDROID_KEYSTORE_PROPS=/opt/mynet-club/secrets/android/keystore.properties
@@ -40,6 +47,12 @@ android {
         targetSdk = 35
         versionCode = verCode
         versionName = verName
+        for (key in listOf("agent", "gnb", "gnb_protocol", "utc")) {
+            val locked = componentVersions[key] as String
+            require(locked.matches(Regex("""[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?""")))
+            val value = if (key == "utc" && System.getenv("MYNET_UTC_ROOT").isNullOrBlank()) "未嵌入" else locked
+            resValue("string", "mynet_version_$key", value)
+        }
 
         ndk {
             abiFilters += "arm64-v8a"
