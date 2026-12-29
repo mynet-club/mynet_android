@@ -532,7 +532,23 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
     size_t saved = handoff.count;
     size_t restored = mobile_restore_hops(&handoff, core);
     LOGI("handoff relay entries restored=%zu saved=%zu", restored, saved);
+#ifdef GNB_CORE_START_RETURNS_STATUS
+    if (gnb_core_start(core) != 0) {
+        /* TUN failed before the workers started. Never publish this core. */
+        core->ctl_block->core_zone->gnb_core_flag = GNB_CORE_FLAG_STOP;
+#ifdef MYNET_EMBED_UTCD
+        if (utc_active) { mn_utcd_stop(); agent_utc_stop(utc_active); utc_active = 0; }
+#endif
+        watch_until_ms = 0;
+        gnb_core_release(core);
+        gnb_android_set_tun_fd(-1);
+        pthread_mutex_unlock(&g_state_lock);
+        return -5;
+    }
+#else
+    /* Historical mobile pins expose a void startup API. */
     gnb_core_start(core);
+#endif
 
     g_gnb_core = core;
     atomic_store(&g_running, 1);
