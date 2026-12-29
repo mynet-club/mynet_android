@@ -2,10 +2,10 @@
 # release_package.sh OUT_DIR VERSION — 校验签名/16KB 并对齐 ctl 命名
 #
 # 产物：
-#   mynet_android_android_arm64_v<ver>.apk     与 ctl parseFilename 的
+#   mynet_android_arm64_v<ver>.apk     与 ctl parseFilename 的
 #                                              {name}_{platform}_{arch}_{version}.apk 同构
-#   mynet_android_android_arm64_v<ver>.apk.sha256
-#   mynet_android_android_arm64_v<ver>.signature.txt   apksigner 证书指纹
+#   mynet_android_arm64_v<ver>.apk.sha256
+#   mynet_android_arm64_v<ver>.signature.txt   apksigner 证书指纹
 set -eu
 
 OUT_DIR=${1:?用法: sh scripts/release_package.sh OUT_DIR VERSION}
@@ -15,7 +15,7 @@ case "$VERSION" in v*) VERSION=${VERSION#v} ;; esac
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ANDROID_HOME=${ANDROID_HOME:-/opt/android-sdk}
 APK="$ROOT/gnb_android/app/build/outputs/apk/release/app-release.apk"
-NAME="mynet_android_android_arm64_v$VERSION.apk"
+NAME="mynet_android_arm64_v$VERSION.apk"
 
 [ -f "$APK" ] || { echo "✗ 未找到 release APK（先跑 scripts/release_build.sh）: $APK" >&2; exit 1; }
 
@@ -42,7 +42,7 @@ echo "▸ 校验 16KB 页对齐（zipalign -c -P 16 4）"
 
 mkdir -p "$OUT_DIR"
 cp "$APK" "$OUT_DIR/$NAME"
-cp /tmp/mynet-apk-certs.txt "$OUT_DIR/mynet_android_android_arm64_v$VERSION.signature.txt"
+cp /tmp/mynet-apk-certs.txt "$OUT_DIR/mynet_android_arm64_v$VERSION.signature.txt"
 if command -v sha256sum >/dev/null 2>&1; then
   (cd "$OUT_DIR" && sha256sum "$NAME" > "$NAME.sha256")
 else

@@ -54,9 +54,9 @@ sh scripts/release_package.sh /opt/mynet-club/artifacts/mynet_android/1.7.0 1.7.
 `dist/release/<ver>/`：
 
 ```
-mynet_android_android_arm64_v1.7.0.apk              已签名 APK（仅 arm64-v8a）
-mynet_android_android_arm64_v1.7.0.apk.sha256       sha256
-mynet_android_android_arm64_v1.7.0.signature.txt    apksigner 证书指纹
+mynet_android_arm64_v1.7.0.apk              已签名 APK（仅 arm64-v8a）
+mynet_android_arm64_v1.7.0.apk.sha256       sha256
+mynet_android_arm64_v1.7.0.signature.txt    apksigner 证书指纹
 ```
 
 命名与 ctl 的 `parseFilename` 契约一致：`{name}_{platform}_{arch}_{version}.apk`。
@@ -74,7 +74,7 @@ LOAD 段 `0x4000`），发版包可用 `APK_TO_CHECK=<apk> make verify-16k` 复�
 
 | 通道 | 状态 |
 |---|---|
-| ctl 发布中心（`https://ctl.mynet.club`） | **待接入**：`ReleaseDomainService::PLATFORMS` 需要加 `android`（ext=apk）与架构 `arm64`，`parseFilename` 的平台枚举同步放开 |
+| CTL 版本库 | product=mynet，platform=android，arch=arm64。版本取应用 versionName，另核对 versionCode 递增。GNB 仅作为内置组件记录，不用组件版本推算应用版本。 |
 | GitHub Releases | 待接 dsplat 通用发布流水线（`release.json` 已按契约提供 build/package） |
 | 应用商店（小米/华为/OPPO/vivo/应用宝） | 另需：AAB、图标 512、截图、隐私政策 URL、软著/备案号 —— 未开始 |
 

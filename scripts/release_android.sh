@@ -18,7 +18,7 @@ REMOTE_REPO="${REMOTE_REPO:-/opt/mynet-club/mynet_android}"
 REMOTE_OUT="${REMOTE_OUT:-/opt/mynet-club/artifacts/mynet_android/$VERSION}"
 LOCAL_REPO="${LOCAL_REPO:-/Users/arthur/Devel/WorkSpaceAI/mynet-club/mynet_android}"
 LOCAL_OUT="$LOCAL_REPO/dist/release/$VERSION"
-APK_NAME="mynet_android_android_arm64_v$VERSION.apk"
+APK_NAME="mynet_android_arm64_v$VERSION.apk"
 
 cd "$LOCAL_REPO"
 echo "==> [1/3] 上传源码 → $BUILD_HOST:${REMOTE_REPO}（发版机只编译，不改源码）"
@@ -43,7 +43,7 @@ if [ "$PULL" = 1 ]; then
   mkdir -p "$LOCAL_OUT"
   scp "$BUILD_HOST:$REMOTE_OUT/$APK_NAME" \
       "$BUILD_HOST:$REMOTE_OUT/$APK_NAME.sha256" \
-      "$BUILD_HOST:$REMOTE_OUT/mynet_android_android_arm64_v$VERSION.signature.txt" \
+      "$BUILD_HOST:$REMOTE_OUT/mynet_android_arm64_v$VERSION.signature.txt" \
       "$LOCAL_OUT/"
   echo "✓ 已发版产物:"
   ls -lh "$LOCAL_OUT"
