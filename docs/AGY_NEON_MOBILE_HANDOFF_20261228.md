@@ -1,5 +1,15 @@
 # AGY + Neon 移动端切网交接 · 2026-12-28
 
+## 优先复现 · iOS dev 全部节点显示直连、161 ms
+
+用户确认单位为 ms，iPhone 当前连着 dev，未升 beta。保留连接，先核对实际安装的 App、PacketTunnel 构建号和原生库来源。历史报告把底层公共核心标为 beta，设备为 iPhone Debug Build 9，不能据此判断当前手机渠道。
+
+[历史逐包计时实测报告](../../beta-audit-20261226/android-pause-HMN03X9F/gray/clock/REPORT.md) 记录于 12 月 27 日凌晨。旧 worker 每轮共用 now_time_usec，约 150 ms 休眠使同批节点 RTT 雷同。修复保留 37 秒常规心跳，独立给每次 PING 取微秒时间，NODE 入队即记 received_usec，按节点匹配 PONG 回显戳后用到达时间减发送时间，分别写回 IPv4/IPv6。iPhone 实测 47/48/53/58/72/75/214/226 ms。该报告没有通过全网连通验收。
+
+1. 核对 mynet_gnb_integration 的 e21bb0c 和 feb157b。后者 src/gnb_node_worker.c 第 198、610–612、636、674 行，src/gnb_primary_worker.c 第 434 行及 src/gnb_worker_queue_data.h 必须一起检查。旧队列布局曾导致增量构建丢 PONG，重编需清理相关原生对象。
+2. iOS 1bed73c Build 25 的 gnb.revision 为 ab97301，其干净提交仍用旧计时。同一 mynet_gnb_beta 本地工作树有未提交的逐包改动。iOS a573c98 改锁 feb157b，11647dd 更换取源路径，当前锁仍含修复。mynet_gnb main d2c1fa1 的工作树仍可见旧计时。先核对构建日志、MYNET_GNB_ROOT、归档和实际链接对象。手机是否用旧库未证实。
+3. 先取匿名逐节点发送戳、回显戳、入队戳、原始 RTT、JSON 和 UI，跨两轮心跳比较，检查入队戳为零时回退到线程时间的路径。允许毫秒取整偶尔同值。另查直连标签，b6827b3 加实测与时效判断，afbb035 优先更新的中继证据。同步 RTT 不能证明路径相同。当前原生 JSON 缺 transport 另查，未证明与 161 ms 有关。
+
 ## 停机交接结论
 
 **10770 已装机，切网稳定性未通过。** 第二轮回 Wi-Fi 时出口约 6 秒首回，Mac 双向约 35、36 秒。优先追踪同一目标的去程、回程和中继选择。计时从各段探测开始。详见[真机报告](ANDROID_MOBILE_PATH_10770.md)和[逐包数据](MOBILE_10770_SAMPLES.csv)。
