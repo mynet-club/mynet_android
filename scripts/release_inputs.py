@@ -14,6 +14,16 @@ PINS = {'gnb': (ROOT / 'gnb.revision').read_text().strip(),
         'agent': LOCK['agent'], 'utc': LOCK['utc']}
 
 
+# Admission binds this public beta to the audited source and release table.
+if (LOCK.get("gnb_scope") != "public-beta" or
+        LOCK.get("gnb_checkout") != "6a2e3101b50ce7f81082f67a5e59e7eafb99d4dd" or
+        PINS['gnb'] != "c11b574c173a075c2ac7828d0e30724f925dfc0d" or
+        LOCK["version"] != "1.7.0-beta-rc.1" or
+        LOCK["components"]["gnb"] != LOCK["version"] or
+        LOCK["components"]["gnb_protocol"] != "1.7.0"):
+    raise SystemExit("Unapproved GNB public beta inputs")
+
+
 def digest(tree):
     h = hashlib.sha256()
     for path in sorted(tree.rglob('*')):
