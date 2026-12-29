@@ -3,7 +3,7 @@
 发版机：`root@192.168.100.20`（只编译，不改源码）。本机是唯一源码与 Git 权威，
 源码单向 `rsync` 上传，产物单向拉回。
 
-当前依赖为受管 1.7.0-beta。Gradle、CMake 和同步脚本按 `gnb.revision` 导出源码，开发机从同级 GNB 仓库读取 Git 对象。构建机使用同步后的 `.gnb-source`。仅开发调试时显式设置 `MYNET_GNB_ROOT` 指向其他源码，切换来源后全量编译。
+发行输入由 `gnb.revision` 与 `release-inputs.json` 固定。工作站按完整提交号导出 GNB、Agent、UTC，在全新的编译目录上传源码及 `native-sources.json`。编译前核对各树内容并重新生成 UTC 和 Go 桥。调试构建仍可用 `MYNET_GNB_ROOT`。
 
 ## 0. 一次性准备：签名材料
 
@@ -30,33 +30,21 @@ sudo sh scripts/setup_release_signing.sh --show    # 复查证书指纹
 
 ## 1. 版本号规则
 
-- `versionName`：`major.minor.patch[-prerelease]`，例如 `1.7.0`、`1.7.1-rc.1`
-- `versionCode`：由脚本按 `major*10000 + minor*100 + patch` 推导（`1.7.0 → 10700`），
-  **单调递增、不可回退**；预发布后缀不影响 code（`-rc.1` 与正式版同 code，只发其一）
-- 发版时由 `-PverName` / `-PverCode` 注入，`build.gradle.kts` 里的值只是普通构建的默认值
+- 版本名和版本码从 `release-inputs.json` 读取，本次为 1.7.1-beta、10775。每次发布先核对渠道记录并递增，禁止同版本替换。
+- 发版时由 `-PverName` 和 `-PverCode` 注入。显式传入不一致的版本或版本码会失败。
 
 ## 2. 发一版
 
-```sh
-# 本机执行：上传 → 发版机构建签名 → 拉回产物
-sh scripts/release_android.sh 1.7.0
-```
-
-分步（在发版机上）：
-
-```sh
-sh scripts/release_build.sh 1.7.0        # assembleRelease，-PverName/-PverCode 注入
-sh scripts/release_package.sh /opt/mynet-club/artifacts/mynet_android/1.7.0 1.7.0
-```
+确认授权后在本机执行 `sh scripts/release_android.sh 1.7.1-beta`。使用 `release.json` 时，先在本机空目录运行 `python3 scripts/release_inputs.py 1.7.1-beta --stage "$stage"`，将本仓提交检出到该目录下的 mynet_android，整组单向同步到专属构建目录。每次使用新目录，禁止复用生成物。
 
 ## 3. 产物与校验
 
 `dist/release/<ver>/`：
 
 ```
-mynet_android_arm64_v1.7.0.apk              已签名 APK（仅 arm64-v8a）
-mynet_android_arm64_v1.7.0.apk.sha256       sha256
-mynet_android_arm64_v1.7.0.signature.txt    apksigner 证书指纹
+mynet_android_arm64_v1.7.1-beta.apk              已签名 APK（仅 arm64-v8a）
+mynet_android_arm64_v1.7.1-beta.apk.sha256       sha256
+mynet_android_arm64_v1.7.1-beta.signature.txt    apksigner 证书指纹
 ```
 
 命名与 ctl 的 `parseFilename` 契约一致：`{name}_{platform}_{arch}_{version}.apk`。

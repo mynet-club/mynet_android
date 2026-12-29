@@ -3,7 +3,7 @@
 set -eu
 host=${1:?build host}
 remote=${2:?remote Android directory}
-gnb=$(cd "${MYNET_GNB_ROOT:-$(dirname "$0")/../../mynet_gnb}" && pwd)
+gnb=$(cd "${MYNET_GNB_ROOT:-$(dirname "$0")/../../mynet_gnb_main}" && pwd)
 test -f "$gnb/mynet/CMakeLists.txt"
 test -f "$gnb/mynet/platform/android/CMakeLists.txt"
 expected=$(cat "$(dirname "$0")/../gnb.revision")

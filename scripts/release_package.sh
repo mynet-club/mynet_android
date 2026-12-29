@@ -13,6 +13,7 @@ VERSION=${2:?用法: sh scripts/release_package.sh OUT_DIR VERSION}
 case "$VERSION" in v*) VERSION=${VERSION#v} ;; esac
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+VERSION_CODE=$(python3 "$ROOT/scripts/release_inputs.py" "$VERSION" --metadata)
 ANDROID_HOME=${ANDROID_HOME:-/opt/android-sdk}
 APK="$ROOT/gnb_android/app/build/outputs/apk/release/app-release.apk"
 NAME="mynet_android_arm64_v$VERSION.apk"
@@ -23,6 +24,15 @@ BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -
 [ -n "$BUILD_TOOLS" ] || { echo "✗ 找不到 build-tools（ANDROID_HOME=${ANDROID_HOME}）" >&2; exit 1; }
 APKSIGNER="$BUILD_TOOLS/apksigner"
 ZIPALIGN="$BUILD_TOOLS/zipalign"
+
+# Never relabel a previous signed APK as the new version.
+badging=$("$BUILD_TOOLS/aapt" dump badging "$APK")
+package=$(printf '%s\n' "$badging" | sed -n '/^package: /p')
+case "$package" in
+  *"name='club.mynet.gnb'"*"versionCode='$VERSION_CODE'"*"versionName='$VERSION'"*) ;;
+  *) echo "APK identity differs from release-inputs.json" >&2; exit 1 ;;
+esac
+MYNET_UTC_ROOT="$ROOT/../mynet_utc" make -C "$ROOT" verify-16k APK_TO_CHECK="$APK"
 
 echo "▸ 校验签名"
 [ -x "$APKSIGNER" ] || { echo "✗ 缺 apksigner: $APKSIGNER" >&2; exit 1; }
