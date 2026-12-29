@@ -30,21 +30,21 @@ sudo sh scripts/setup_release_signing.sh --show    # 复查证书指纹
 
 ## 1. 版本号规则
 
-- 版本名和版本码从 `release-inputs.json` 读取，本次为 1.7.1-beta、10775。每次发布先核对渠道记录并递增，禁止同版本替换。
+- 版本名和版本码从 `release-inputs.json` 读取，本次为 1.7.0-beta-rc.1、10776。每次发布先核对渠道记录并递增，禁止同版本替换。
 - 发版时由 `-PverName` 和 `-PverCode` 注入。显式传入不一致的版本或版本码会失败。
 
 ## 2. 发一版
 
-确认授权后在本机执行 `sh scripts/release_android.sh 1.7.1-beta`。使用 `release.json` 时，先在本机空目录运行 `python3 scripts/release_inputs.py 1.7.1-beta --stage "$stage"`，将本仓提交检出到该目录下的 mynet_android，整组单向同步到专属构建目录。每次使用新目录，禁止复用生成物。
+确认授权后在本机执行 `sh scripts/release_android.sh 1.7.0-beta-rc.1`。使用 `release.json` 时，先在本机空目录运行 `python3 scripts/release_inputs.py 1.7.0-beta-rc.1 --stage "$stage"`，将本仓提交检出到该目录下的 mynet_android，整组单向同步到专属构建目录。每次使用新目录，禁止复用生成物。
 
 ## 3. 产物与校验
 
 `dist/release/<ver>/`：
 
 ```
-mynet_android_arm64_v1.7.1-beta.apk              已签名 APK（仅 arm64-v8a）
-mynet_android_arm64_v1.7.1-beta.apk.sha256       sha256
-mynet_android_arm64_v1.7.1-beta.signature.txt    apksigner 证书指纹
+mynet_android_arm64_v1.7.0-beta-rc.1.apk              已签名 APK（仅 arm64-v8a）
+mynet_android_arm64_v1.7.0-beta-rc.1.apk.sha256       sha256
+mynet_android_arm64_v1.7.0-beta-rc.1.signature.txt    apksigner 证书指纹
 ```
 
 命名与 ctl 的 `parseFilename` 契约一致：`{name}_{platform}_{arch}_{version}.apk`。
