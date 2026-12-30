@@ -236,6 +236,37 @@ class MainActivity : AppCompatActivity() {
     private val selectedAppPkgs = linkedSetOf<String>()
     private var installedAppsCache: List<Pair<String, String>>? = null
 
+    private val album by lazy { AlbumBackup(applicationContext) }
+    private var albumPin: String? = null
+    private var albumSubtitle: TextView? = null
+    private val albumPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        val pin=albumPin
+        albumPin=null
+        if (pin!=null && album.permitted()) {
+            runCatching { album.enable(pin) }.onFailure { toast("无法安排后台备份") }
+            albumSubtitle?.text=album.summary()
+        } else toast("未授予完整访问，自动备份保持关闭")
+    }
+    private fun configureAlbum(){
+        if(album.enabled()){
+            AlertDialog.Builder(this).setTitle("相册自动备份").setMessage(album.summary())
+                .setPositiveButton("关闭自动备份"){_,_->album.disable();albumSubtitle?.text=album.summary()}
+                .setNegativeButton("保持开启",null).show()
+            return
+        }
+        bgExec.execute {
+            val dest=runCatching { album.preview() }.getOrNull()
+            runOnUiThread {
+                if(isFinishing||isDestroyed)return@runOnUiThread
+                if(dest==null){toast("请先连接组网，并手动备份一张照片到自己的电脑");return@runOnUiThread}
+                AlertDialog.Builder(this).setTitle("允许自动备份全部照片和视频？")
+                    .setMessage("接收设备：${dest.second}。仅在充电、非计费网络和组网可用时扫描本机相册，首次备份全部，之后备份新增和变更。不会删除原件。")
+                    .setPositiveButton("继续授权"){_,_->albumPin=dest.first;albumPermission.launch(AlbumBackup.permissions)}
+                    .setNegativeButton("取消",null).show()
+            }
+        }
+    }
+
     private var selectedTransferFiles: android.webkit.ValueCallback<Array<android.net.Uri>>? = null
     private val transferPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         selectedTransferFiles?.onReceiveValue(uris.filter { it.scheme == "content" }.toTypedArray())
@@ -2188,6 +2219,10 @@ class MainActivity : AppCompatActivity() {
             openTransferPanel()
         }
         group1.addView(transferRow)
+        group1.addView(buildSettingsDivider())
+        val (albumRow, albumSub)=makeSettingsMenuRow("相册自动备份",album.summary()){configureAlbum()}
+        albumSubtitle=albumSub
+        group1.addView(albumRow)
         menuCol.addView(group1)
 
         // Group 2: 域名加速 / 应用分流
