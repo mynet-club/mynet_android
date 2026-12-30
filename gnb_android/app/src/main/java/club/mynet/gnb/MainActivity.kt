@@ -236,6 +236,75 @@ class MainActivity : AppCompatActivity() {
     private val selectedAppPkgs = linkedSetOf<String>()
     private var installedAppsCache: List<Pair<String, String>>? = null
 
+    private var selectedTransferFiles: android.webkit.ValueCallback<Array<android.net.Uri>>? = null
+    private val transferPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        selectedTransferFiles?.onReceiveValue(uris.filter { it.scheme == "content" }.toTypedArray())
+        selectedTransferFiles = null
+    }
+
+    private var transferDownload: String? = null
+    private val saveTransfer = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val source = transferDownload
+        transferDownload = null
+        if (source != null && uri != null && uri.scheme == "content") {
+            val cookie = android.webkit.CookieManager.getInstance().getCookie(source) ?: return@registerForActivityResult
+            bgExec.execute {
+                val result = runCatching {
+                    val conn = java.net.URL(source).openConnection() as java.net.HttpURLConnection
+                    try {
+                        conn.instanceFollowRedirects = false
+                        conn.connectTimeout = 8000
+                        conn.readTimeout = 30000
+                        conn.setRequestProperty("Cookie", cookie)
+                        check(conn.responseCode == 200)
+                        conn.inputStream.use { input ->
+                            checkNotNull(contentResolver.openOutputStream(uri)).use { output -> input.copyTo(output) }
+                        }
+                    } finally { conn.disconnect() }
+                }
+                runOnUiThread { toast(if (result.isSuccess) "文件已保存" else "保存失败，请重新下载") }
+            }
+        }
+    }
+
+    private fun openTransferPanel() {
+        val base = "http://127.0.0.1:8096/api/v1/xfer/"
+        val panel = android.webkit.WebView(this)
+        panel.settings.apply {
+            allowFileAccess = false
+            allowContentAccess = false
+            javaScriptEnabled = true
+        }
+        panel.webViewClient = object : android.webkit.WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: android.webkit.WebView, request: android.webkit.WebResourceRequest): Boolean {
+                val url = request.url.toString()
+                if (url.startsWith(base + "download?") && transferDownload == null) {
+                    transferDownload = url
+                    saveTransfer.launch(request.url.getQueryParameter("name")?.substringAfterLast('/') ?: "MyNet")
+                }
+                return url != base + "panel"
+            }
+        }
+        panel.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onShowFileChooser(view: android.webkit.WebView, callback: android.webkit.ValueCallback<Array<android.net.Uri>>, params: FileChooserParams): Boolean {
+                if (view.url != base + "panel" || selectedTransferFiles != null) return false
+                selectedTransferFiles = callback
+                val types = params.acceptTypes.flatMap { it.split(',') }.filter { it.isNotBlank() }
+                transferPicker.launch(if (types.isEmpty()) arrayOf("*/*") else types.toTypedArray())
+                return true
+            }
+        }
+        val dialog = AlertDialog.Builder(this).setView(panel).setNegativeButton("关闭", null).create()
+        dialog.setOnDismissListener {
+            selectedTransferFiles?.onReceiveValue(null)
+            selectedTransferFiles = null
+            panel.destroy()
+        }
+        dialog.show()
+        dialog.window?.setLayout(-1, -1)
+        panel.loadUrl(base + "open")
+    }
+
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -2114,6 +2183,11 @@ class MainActivity : AppCompatActivity() {
         group1.addView(bindRow)
         group1.addView(buildSettingsDivider())
         group1.addView(gwRow)
+        group1.addView(buildSettingsDivider())
+        val (transferRow, _) = makeSettingsMenuRow("文件快传与相册备份", "好友收发 · 备份所选照片和视频") {
+            openTransferPanel()
+        }
+        group1.addView(transferRow)
         menuCol.addView(group1)
 
         // Group 2: 域名加速 / 应用分流

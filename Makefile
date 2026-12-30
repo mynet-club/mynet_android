@@ -10,10 +10,14 @@ GO_EXTLD := -extldflags "-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=1638
 
 .PHONY: agent-bridge build verify-16k dist clean
 
+XFER_DIR ?= $(abspath ../mynet_xfer)
+XFER_LIB := $(XFER_DIR)/target/aarch64-linux-android/release
+NDK_BIN := $(NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin
 agent-bridge:
+	cd $(XFER_DIR) && CC_aarch64_linux_android=$(NDK_BIN)/aarch64-linux-android26-clang AR_aarch64_linux_android=$(NDK_BIN)/llvm-ar cargo build --locked --release --target aarch64-linux-android -p xfer-ffi
 	mkdir -p gnb_android/app/src/main/jniLibs/arm64-v8a
 	cd agent_bridge && CC=$(NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang \
-		CGO_ENABLED=1 GOOS=android GOARCH=arm64 go build -buildvcs=false -buildmode=c-shared -trimpath -ldflags='-s -w $(GO_EXTLD)' \
+		CGO_LDFLAGS="-L$(XFER_LIB)" CGO_ENABLED=1 GOOS=android GOARCH=arm64 go build -tags mynet_xfer -buildvcs=false -buildmode=c-shared -trimpath -ldflags='-s -w $(GO_EXTLD)' \
 		-o ../gnb_android/app/src/main/jniLibs/arm64-v8a/libmynet_agent.so .
 	rm -f gnb_android/app/src/main/jniLibs/*/libmynet_agent.h
 
