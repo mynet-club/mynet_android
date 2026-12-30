@@ -11,14 +11,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = json.loads((ROOT / 'release-inputs.json').read_text())
 PINS = {'gnb': (ROOT / 'gnb.revision').read_text().strip(),
-        'agent': LOCK['agent'], 'utc': LOCK['utc']}
+        'agent': LOCK['agent'], 'utc': LOCK['utc'], 'xfer': LOCK['xfer']}
 
 
 # Admission binds this public beta to the audited source and release table.
 if (LOCK.get("gnb_scope") != "public-beta" or
-        LOCK.get("gnb_checkout") != "6a2e3101b50ce7f81082f67a5e59e7eafb99d4dd" or
-        PINS['gnb'] != "c11b574c173a075c2ac7828d0e30724f925dfc0d" or
-        LOCK["version"] != "1.7.0-beta-rc.1" or
+        LOCK.get("gnb_checkout") != "79865671550522ca7d29cdda3c60c3098207924a" or
+        PINS['gnb'] != "ad853e98f7b28eeff2dc7707d35869ce17aef383" or
+        LOCK["version"] != "1.7.0-beta-rc.2" or
         LOCK["components"]["gnb"] != LOCK["version"] or
         LOCK["components"]["gnb_protocol"] != "1.7.0"):
     raise SystemExit("Unapproved GNB public beta inputs")
