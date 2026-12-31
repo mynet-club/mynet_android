@@ -634,6 +634,7 @@ Java_club_mynet_gnb_GnbNative_nativeIsRunning(JNIEnv *env, jclass clazz) {
 }
 
 #include "peer_link.h"
+#include "mobile_path_display.h"
 
 static peer_link_t node_link(const gnb_node_t *n, uint64_t now) {
     int family = mynet_mobile_measured_family(n, now);
@@ -720,6 +721,8 @@ Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
     uint64_t local_uuid = g_gnb_core->local_node->uuid64;
 
     off += (size_t)snprintf(buf + off, sizeof(buf) - off, "[");
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces) != 0) interfaces = NULL;
     int first = 1;
     for (uint64_t i = 0; i < node_num && off + 400 < sizeof(buf); i++) {
         gnb_node_t *n = &ctl->node_zone->node[i];
@@ -783,8 +786,12 @@ Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
         if (latency_ms < 0) {
             latency_ms = 0;
         }
+        int lan = link == LINK_V4 && !transport[0] &&
+            !(n->node_relay_mode & GNB_NODE_RELAY_FORCE) &&
+            gnb_utc_action(g_gnb_core, n->uuid64) == GNB_UTC_NATIVE &&
+            mobile_wifi_endpoint(interfaces, n->udp_sockaddr4);
         off += (size_t)snprintf(buf + off, sizeof(buf) - off,
-                 "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"wan_ip\":\"%s\",\"transport\":\"%s\",\"connection_status\":\"%s\",\"direct\":%s,\"latency_ms\":%lld,"
+                 "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"wan_ip\":\"%s\",\"transport\":\"%s\",\"connection_status\":\"%s\",\"direct\":%s,\"lan_direct\":%s,\"latency_ms\":%lld,"
                  "\"rx\":%llu,\"tx\":%llu,\"last_seen\":%llu,\"exit_order\":%d,\"exit_ready\":%s,\"session\":%llu}",
                  first ? "" : ",",
                  (unsigned long long)n->uuid64,
@@ -792,7 +799,7 @@ Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
                  wan_ip4,
                  transport,
                  direct ? "direct" : link == LINK_RELAY ? "relay" : "disconnected",
-                 direct ? "true" : "false",
+                 direct ? "true" : "false", lan ? "true" : "false",
                  latency_ms,
                  (unsigned long long)n->out_bytes,
                  (unsigned long long)n->in_bytes,
@@ -800,6 +807,7 @@ Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
                  (unsigned long long)session_start);
         first = 0;
     }
+    if (interfaces) freeifaddrs(interfaces);
     snprintf(buf + off, sizeof(buf) - off, "]");
     pthread_mutex_unlock(&g_state_lock);
     return (*env)->NewStringUTF(env, buf);

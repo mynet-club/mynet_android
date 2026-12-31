@@ -4278,25 +4278,15 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
         }
-        val badgeText = when {
-            isSelf -> "本机"
-            !online -> "未连接"
-            p.optString("transport") == "utc_tcp" -> "UTC · TCP"
-            direct -> "直连"
-            else -> "中继"
+        val relayed = !direct || p.optString("transport") == "utc_tcp" || p.optString("connection_status") == "relay"
+        val (label, badgeFg, badgeBg) = when {
+            isSelf -> Triple("本机", "#1D4ED8", "#DBEAFE")
+            !online -> Triple("离线", "#64748B", "#E2E8F0")
+            relayed -> Triple("中继", "#B45309", "#FEF3C7")
+            p.optBoolean("lan_direct") -> Triple("LAN", "#15803D", "#DCFCE7")
+            else -> Triple("直连", "#1D4ED8", "#DBEAFE")
         }
-        val badgeFg = when {
-            !online -> "#64748B"
-            isSelf -> "#1D4ED8"
-            direct -> "#15803D"
-            else -> "#B45309"
-        }
-        val badgeBg = when {
-            !online -> "#E2E8F0"
-            isSelf -> "#DBEAFE"
-            direct -> "#DCFCE7"
-            else -> "#FEF3C7"
-        }
+        val badgeText = if (!isSelf && online && !relayed && latMs > 0) "$label ${latMs}ms" else label
         rightCol.addView(TextView(this).apply {
             text = badgeText
             textSize = 11f
@@ -4305,13 +4295,6 @@ class MainActivity : AppCompatActivity() {
             background = roundBg(badgeBg, 8)
             setPadding(dp(8), dp(2), dp(8), dp(2))
         })
-        rightCol.addView(TextView(this).apply {
-            text = if (latMs > 0) "${latMs} ms" else "-"
-            textSize = 11.5f
-            setTextColor(Color.parseColor("#475569"))
-            setPadding(0, dp(3), 0, 0)
-        })
-
         rowCard.addView(leftCol)
         rowCard.addView(rightCol)
         if (!isSelf) rowCard.addView(nodeIndicators(nodeId, p.optString("transport") == "utc_tcp", online, direct, latMs, rx, tx))
@@ -4371,7 +4354,7 @@ class MainActivity : AppCompatActivity() {
         detailRow("虚拟 IP", ip)
         detailRow("设备管理", deviceLabel(nodeId))
         if (!isSelf) detailRow("本机到此设备", if (p.optString("transport") == "utc_tcp") "UTC · TCP" else when (p.optString("connection_status")) {
-            "direct" -> "直连"
+            "direct" -> if (p.optBoolean("lan_direct")) "LAN" else "直连"
             "relay" -> "中继"
             "disconnected" -> "未连接"
             else -> "未知"
