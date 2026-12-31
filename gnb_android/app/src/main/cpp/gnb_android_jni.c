@@ -805,7 +805,7 @@ Java_club_mynet_gnb_GnbNative_nativePeerSnapshot(JNIEnv *env, jclass clazz, jint
         static uint64_t reported[256];
         static unsigned samples;
         unsigned tail=ntohl(n->tun_addr4.s_addr)&255;
-        if (samples<160 && ((tail>=181 && tail<=184) || tail==189) && now>=reported[tail]+5) {
+        if (samples<160 && ((tail>=181 && tail<=184) || tail==189 || tail==194) && now>=reported[tail]+5) {
             ++samples;
             reported[tail]=now;
             const char *reason=link!=LINK_V4?"no-direct-v4":transport[0]?"transport":

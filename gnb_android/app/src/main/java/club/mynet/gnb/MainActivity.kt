@@ -4279,21 +4279,24 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.END
         }
         val relayed = !direct || p.optString("transport") == "utc_tcp" || p.optString("connection_status") == "relay"
-        val (label, badgeFg, badgeBg) = when {
-            isSelf -> Triple("本机", "#1D4ED8", "#DBEAFE")
-            !online -> Triple("离线", "#64748B", "#E2E8F0")
-            relayed -> Triple("中继", "#B45309", "#FEF3C7")
-            p.optBoolean("lan_direct") -> Triple("LAN", "#15803D", "#DCFCE7")
-            else -> Triple("直连", "#1D4ED8", "#DBEAFE")
+        val (label, fullLabel, badgeFg, badgeBg) = when {
+            isSelf -> listOf("本机", "本机", "#2563EB", "#DBEAFE")
+            !online -> listOf("N", "未连接", "#64748B", "#E2E8F0")
+            relayed -> listOf("R", if (p.optString("transport") == "utc_tcp") "中继（UTC · TCP）" else "中继", "#B45309", "#FEF3C7")
+            p.optBoolean("lan_direct") -> listOf("L", "局域网直连", "#2563EB", "#DBEAFE")
+            else -> listOf("D", "普通直连", "#15803D", "#DCFCE7")
         }
-        val badgeText = if (!isSelf && online && !relayed && latMs > 0) "$label ${latMs}ms" else label
+        val showDelay = !isSelf && online && latMs > 0
+        val badgeText = if (showDelay) "$label ${latMs}ms" else label
+        val badgeDesc = if (showDelay) "$fullLabel ${latMs}ms" else fullLabel
         rightCol.addView(TextView(this).apply {
             text = badgeText
+            contentDescription = badgeDesc
             textSize = 11f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor(badgeFg))
-            background = roundBg(badgeBg, 8)
-            setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = roundBg(badgeBg, 6)
+            setPadding(dp(7), dp(2), dp(7), dp(2))
         })
         rowCard.addView(leftCol)
         rowCard.addView(rightCol)
@@ -4353,11 +4356,11 @@ class MainActivity : AppCompatActivity() {
         detailRow("节点 ID", nodeId.ifBlank { "-" })
         detailRow("虚拟 IP", ip)
         detailRow("设备管理", deviceLabel(nodeId))
-        if (!isSelf) detailRow("本机到此设备", if (p.optString("transport") == "utc_tcp") "UTC · TCP" else when (p.optString("connection_status")) {
-            "direct" -> if (p.optBoolean("lan_direct")) "LAN" else "直连"
-            "relay" -> "中继"
-            "disconnected" -> "未连接"
-            else -> "未知"
+        if (!isSelf) detailRow("本机到此设备", if (p.optString("transport") == "utc_tcp") "R · 中继（UTC · TCP）" else when (p.optString("connection_status")) {
+            "direct" -> if (p.optBoolean("lan_direct")) "L · 局域网直连" else "D · 普通直连"
+            "relay" -> "R · 中继"
+            "disconnected" -> "N · 未连接"
+            else -> "N · 未连接"
         })
         if (latMs > 0) detailRow("延迟", "${latMs} ms")
         detailRow("收 / 发", "↓${fmtBytes(rx)}  ↑${fmtBytes(tx)}")

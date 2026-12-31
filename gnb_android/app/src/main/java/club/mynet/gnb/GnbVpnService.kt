@@ -509,21 +509,71 @@ class GnbVpnService : VpnService() {
         Log.i(TAG, "MyNet stopped in ${SystemClock.elapsedRealtime() - stopBegin}ms")
     }
 
-    // Only the currently selected physical Wi-Fi network can supply LAN evidence.
-    internal fun wifiDisplayPath(): Pair<Int, Int>? {
+    // Only the currently selected infrastructure Wi-Fi network can supply LAN evidence.
+    // Never accept VPN, cellular, USB, P2P/Wi-Fi Direct, hotspot or virtual interfaces.
+    private fun isDisallowedWifiInterface(name: String): Boolean {
+        val n = name.lowercase()
+        return n.isBlank() ||
+            n == "lo" ||
+            n.startsWith("p2p-") ||
+            n.startsWith("ap") ||
+            n.startsWith("swlan") ||
+            n.startsWith("softap") ||
+            n.startsWith("tun") ||
+            n.startsWith("tap") ||
+            n.startsWith("ppp") ||
+            n.startsWith("rmnet") ||
+            n.startsWith("wwan") ||
+            n.startsWith("ccmni") ||
+            n.startsWith("ncm") ||
+            n.startsWith("rndis") ||
+            n.startsWith("usb") ||
+            n.startsWith("dummy")
+    }
+
+    internal data class WifiDisplayInfo(val localV4: Int, val gatewayV4: Int, val ifName: String)
+
+    internal fun wifiDisplayPath(): WifiDisplayInfo? {
         val network = activeNetwork ?: return null
         val cm = getSystemService(ConnectivityManager::class.java) ?: return null
         val caps = cm.getNetworkCapabilities(network) ?: return null
         if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return null
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) return null
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            val wifiInfo = caps.transportInfo as? android.net.wifi.WifiInfo
+            if (wifiInfo != null) {
+                when (wifiInfo.supplicantState) {
+                    android.net.wifi.SupplicantState.UNINITIALIZED,
+                    android.net.wifi.SupplicantState.DISCONNECTED,
+                    android.net.wifi.SupplicantState.INVALID,
+                    android.net.wifi.SupplicantState.INTERFACE_DISABLED,
+                    android.net.wifi.SupplicantState.INACTIVE,
+                    android.net.wifi.SupplicantState.SCANNING -> return null
+                    else -> Unit
+                }
+            }
+        }
         val link = cm.getLinkProperties(network) ?: return null
-        if (link.interfaceName?.startsWith("wlan") != true) return null
+        val ifName = link.interfaceName ?: return null
+        if (isDisallowedWifiInterface(ifName)) return null
         val local = link.linkAddresses.map { it.address }.filterIsInstance<java.net.Inet4Address>().singleOrNull()
             ?: return null
+        if (local.isLoopbackAddress || local.isLinkLocalAddress || local.isAnyLocalAddress) return null
         val gateway = link.routes.filter { it.isDefaultRoute }
-            .mapNotNull { it.gateway as? java.net.Inet4Address }.filterNot { it.isAnyLocalAddress }.distinct().singleOrNull() ?: return null
+            .mapNotNull { it.gateway as? java.net.Inet4Address }
+            .filterNot { it.isAnyLocalAddress || it.isLoopbackAddress }
+            .distinct().singleOrNull() ?: return null
+        if (local == gateway) return null
         if (network != activeNetwork) return null
-        return java.nio.ByteBuffer.wrap(local.address).int to java.nio.ByteBuffer.wrap(gateway.address).int
+        return WifiDisplayInfo(
+            java.nio.ByteBuffer.wrap(local.address).int,
+            java.nio.ByteBuffer.wrap(gateway.address).int,
+            ifName
+        )
     }
 
     // protect() excludes the tunnel but does not select the new bearer.
