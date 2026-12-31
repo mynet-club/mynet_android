@@ -71,7 +71,13 @@ object GnbNative {
     external fun nativeGetStatusSummary(): String
 
     @JvmStatic
-    external fun nativeGetPeersJson(): String
+    fun nativeGetPeersJson(): String {
+        val wifi = runCatching { (vpnServiceRef?.get() as? GnbVpnService)?.wifiDisplayPath() }.getOrNull()
+        return nativePeerSnapshot(wifi?.first ?: 0, wifi?.second ?: 0)
+    }
+
+    @JvmStatic
+    private external fun nativePeerSnapshot(localV4: Int, gatewayV4: Int): String
 
     @JvmStatic
     external fun nativeSetSmartDns(enabled: Boolean, overseasDnsIpv4: String)

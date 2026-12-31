@@ -509,6 +509,23 @@ class GnbVpnService : VpnService() {
         Log.i(TAG, "MyNet stopped in ${SystemClock.elapsedRealtime() - stopBegin}ms")
     }
 
+    // Only the currently selected physical Wi-Fi network can supply LAN evidence.
+    internal fun wifiDisplayPath(): Pair<Int, Int>? {
+        val network = activeNetwork ?: return null
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return null
+        val caps = cm.getNetworkCapabilities(network) ?: return null
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return null
+        val link = cm.getLinkProperties(network) ?: return null
+        if (link.interfaceName?.startsWith("wlan") != true) return null
+        val local = link.linkAddresses.map { it.address }.filterIsInstance<java.net.Inet4Address>().singleOrNull()
+            ?: return null
+        val gateway = link.routes.filter { it.isDefaultRoute }
+            .mapNotNull { it.gateway as? java.net.Inet4Address }.filterNot { it.isAnyLocalAddress }.distinct().singleOrNull() ?: return null
+        if (network != activeNetwork) return null
+        return java.nio.ByteBuffer.wrap(local.address).int to java.nio.ByteBuffer.wrap(gateway.address).int
+    }
+
     // protect() excludes the tunnel but does not select the new bearer.
     // Only bind transport sockets, never the process or unrelated apps.
     internal fun bindTransport(fd: Int) {

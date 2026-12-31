@@ -702,7 +702,7 @@ static int is_public_ipv4(uint32_t addr_nbo) {
 }
 
 JNIEXPORT jstring JNICALL
-Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
+Java_club_mynet_gnb_GnbNative_nativePeerSnapshot(JNIEnv *env, jclass clazz, jint localV4, jint gatewayV4) {
     (void)clazz;
     char buf[16384];
     size_t off = 0;
@@ -786,10 +786,36 @@ Java_club_mynet_gnb_GnbNative_nativeGetPeersJson(JNIEnv *env, jclass clazz) {
         if (latency_ms < 0) {
             latency_ms = 0;
         }
-        int lan = link == LINK_V4 && !transport[0] &&
+        /* A NAT hairpin also has an on-link endpoint. Old cores without
+         * per-peer signed evidence must fall back to the ordinary label. */
+        int lan = 0;
+#ifdef GNB_ANDROID_WIFI_PROOF
+        lan = link == LINK_V4 && !transport[0] &&
             !(n->node_relay_mode & GNB_NODE_RELAY_FORCE) &&
             gnb_utc_action(g_gnb_core, n->uuid64) == GNB_UTC_NATIVE &&
-            mobile_wifi_endpoint(interfaces, n->udp_sockaddr4);
+            mobile_wifi_endpoint(interfaces, n->udp_sockaddr4) &&
+            gnb_android_wifi_proven(g_gnb_core, i, (uint32_t)localV4, (uint32_t)gatewayV4,
+                ntohl(n->udp_sockaddr4.sin_addr.s_addr), ntohs(n->udp_sockaddr4.sin_port));
+#else
+        (void)localV4;
+        (void)gatewayV4;
+#endif
+#ifdef GNB_WIFI_LABEL_DIAG
+        /* Bounded, local test diagnostics. Never used for admission. */
+        static uint64_t reported[256];
+        static unsigned samples;
+        unsigned tail=ntohl(n->tun_addr4.s_addr)&255;
+        if (samples<160 && ((tail>=181 && tail<=184) || tail==189) && now>=reported[tail]+5) {
+            ++samples;
+            reported[tail]=now;
+            const char *reason=link!=LINK_V4?"no-direct-v4":transport[0]?"transport":
+                (!localV4 || !gatewayV4)?"wifi-unknown":
+                ntohl(n->udp_sockaddr4.sin_addr.s_addr)==(uint32_t)gatewayV4?"gateway":
+                !mobile_wifi_endpoint(interfaces,n->udp_sockaddr4)?"off-link":
+                lan?"verified":"on-link-unverified";
+            __android_log_print(ANDROID_LOG_INFO,"WifiProof","peer=%u path=%s lan=%d",tail,reason,lan);
+        }
+#endif
         off += (size_t)snprintf(buf + off, sizeof(buf) - off,
                  "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"wan_ip\":\"%s\",\"transport\":\"%s\",\"connection_status\":\"%s\",\"direct\":%s,\"lan_direct\":%s,\"latency_ms\":%lld,"
                  "\"rx\":%llu,\"tx\":%llu,\"last_seen\":%llu,\"exit_order\":%d,\"exit_ready\":%s,\"session\":%llu}",
