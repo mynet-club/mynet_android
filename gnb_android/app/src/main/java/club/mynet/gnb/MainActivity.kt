@@ -87,11 +87,34 @@ class MainActivity : AppCompatActivity() {
     private fun scope(st: AgentState) = listOf(st.gateway, st.tenantId, st.email, st.nodeId, st.loggedIn.toString())
 
     private var cloudProfiles = emptyMap<String, CloudNodeItem>()
-    private val nodeSamples = mutableMapOf<String, NodeSample>()
+    private data class RateSample(val time: Long, val session: Long, val rx: Long, val tx: Long, val path: PeerPath)
+    private val nodeSamples = mutableMapOf<String, RateSample>()
+    private val rates = mutableMapOf<String, String>()
+    private val rowUpdates = mutableMapOf<String, (JSONObject) -> Unit>()
+    private val night get() = resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+    private fun ink(light: String, dark: String) = if (night) dark else light
+    private fun JSONObject.path() = PeerPath.resolve(optString("connection_status"), optBoolean("direct"), optString("transport"), optBoolean("lan_direct"))
+
+    private fun samplePeer(p: JSONObject) {
+        val id = p.optString("id")
+        val next = RateSample(android.os.SystemClock.elapsedRealtime(), p.optLong("session"), p.optLong("rx", -1), p.optLong("tx", -1), p.path())
+        val old = nodeSamples[id]
+        if (old != null && next.time - old.time < 250 && next.session == old.session && next.path == old.path) return
+        nodeSamples[id] = next
+        rates.remove(id)
+        if (old == null || old.session != next.session || next.session <= 0 || old.path != next.path || next.path == PeerPath.N ||
+            old.rx < 0 || old.tx < 0 || next.rx < old.rx || next.tx < old.tx) return
+        val elapsed = next.time - old.time
+        if (elapsed !in 250L..10000L) return
+        fun rate(delta: Long) = fmtBytes((delta * 1000.0 / elapsed).toLong()) + "/s"
+        rates[id] = "↓" + rate(next.rx - old.rx) + "  ↑" + rate(next.tx - old.tx)
+    }
 
     private fun resetAccount() {
         cloudProfiles = emptyMap()
         nodeSamples.clear()
+        rates.clear()
+        rowUpdates.clear()
         accountGeneration++
         expired = false
         presence = emptyMap()
@@ -101,8 +124,13 @@ class MainActivity : AppCompatActivity() {
         lastPeersSnapshot = ""
     }
 
+    private fun heartbeatOnline(id: String): Boolean {
+        val item = cloudProfiles[id] ?: return false
+        return deviceOnline(item.deviceStatus, item.heartbeat)
+    }
+
     private fun deviceLabel(id: String) = when (presence[id]) {
-        "online" -> "管理在线"
+        "online" -> if (heartbeatOnline(id)) "管理在线" else "管理未知"
         "offline" -> "管理离线"
         "unmanaged" -> "未托管"
         else -> "管理未知"
@@ -1261,21 +1289,12 @@ class MainActivity : AppCompatActivity() {
         headerRow.addView(syncBtn)
         col.addView(headerRow)
 
-        val key = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(3), 0, 0, dp(10))
+        scroll.setBackgroundColor(Color.parseColor(ink("#F1F5F9", "#0F172A")))
+        peersCountHeader.setTextColor(Color.parseColor(ink("#122541", "#F1F5F9")))
+        val peersCard = makeCard().apply {
+            background = roundBg(ink("#FFFFFF", "#1E293B"), 16)
+            setPadding(dp(9), dp(10), dp(9), dp(4))
         }
-        for ((icon, label) in listOf(R.drawable.ic_device_heart to "设备心跳", R.drawable.ic_device_link to "本机链路")) {
-            key.addView(indicator(icon, "#516781", label, false))
-            key.addView(TextView(this).apply {
-                text = label
-                textSize = 12f
-                setTextColor(Color.parseColor("#526681"))
-                setPadding(dp(5), 0, dp(16), 0)
-            })
-        }
-        col.addView(key)
-        val peersCard = makeCard().apply { setPadding(dp(9), dp(10), dp(9), dp(4)) }
         peersContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -2081,7 +2100,7 @@ class MainActivity : AppCompatActivity() {
                     setTypeface(null, Typeface.BOLD)
                     setTextColor(Color.parseColor(badgeHex))
                 }
-                row.addView(deviceTile(item.kind))
+                row.addView(deviceTile(item.kind, !isCurrent && !deviceOnline(item.deviceStatus, item.heartbeat)))
                 row.addView(left)
                 row.addView(badge)
                 listHost.addView(row)
@@ -4063,14 +4082,15 @@ class MainActivity : AppCompatActivity() {
         val raw = if (running) {
             cachedRaw ?: runCatching { GnbNative.nativeGetPeersJson() }.getOrDefault("[]")
         } else "__STOPPED__"
-        val snapKey = "$accountGeneration|$raw|$offlineExpanded|$selfOverlayIp"
-        if (snapKey == lastPeersSnapshot && peersContainer.childCount > 0) {
-            return
+        fun resetRows() {
+            rowUpdates.clear()
+            peersContainer.removeAllViews()
         }
-        lastPeersSnapshot = snapKey
-        peersContainer.removeAllViews()
         if (!running) {
+            resetRows()
+            lastPeersSnapshot = ""
             nodeSamples.clear()
+            rates.clear()
             peersCountHeader.text = "互联设备"
             peersContainer.addView(TextView(this).apply {
                 text = "连接后可查看实时互联设备、直连/中继状态与延迟。"
@@ -4081,26 +4101,31 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val arr = cachedArr ?: runCatching { JSONArray(raw) }.getOrNull()
-        if (arr == null || arr.length() == 0) {
-            peersCountHeader.text = "互联设备"
-            peersContainer.addView(TextView(this).apply {
-                text = "暂无链路数据，连接状态未知"
-                textSize = 13f
-                setTextColor(Color.parseColor("#64748B"))
-                setPadding(0, dp(6), 0, dp(4))
-            })
+        val selfId = MynetAgentNative.getState().nodeId
+        val rows = (0 until (arr?.length() ?: 0)).mapNotNull { arr?.optJSONObject(it) }
+            .filter { it.optString("id") != selfId }
+        // Discovery belongs to the network session. A newly registered
+        // peer can still be waiting for its first measured transport.
+        val (discovered, others) = rows.partition { it.optBoolean("lan_discovered") }
+        val (online, offline) = others.partition { it.path() != PeerPath.N }
+        val connected = rows.count { it.path() != PeerPath.N }
+        val ids = rows.map { it.optString("id") }.toSet()
+        nodeSamples.keys.retainAll(ids)
+        rates.keys.retainAll(ids)
+        rows.forEach(::samplePeer)
+        // Preserve the existing views and scroll position for counter / RTT changes.
+        val snapKey = "$accountGeneration|$selfId|$offlineExpanded|$selfOverlayIp|" + rows.joinToString {
+            val id = it.optString("id")
+            "$id/${it.optString("ip")}/${it.path() != PeerPath.N}/${it.optBoolean("lan_discovered")}/${deviceLabel(id)}/${displayNodeName(id)}"
+        }
+        if (snapKey == lastPeersSnapshot && peersContainer.childCount > 0) {
+            rows.forEach { rowUpdates[it.optString("id")]?.invoke(it) }
             return
         }
-        val rows = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-        fun isOnline(p: JSONObject) = p.optBoolean("direct") || p.optString("connection_status") == "relay"
-        val online = rows.filter { isOnline(it) }.sortedWith(
-            compareByDescending<JSONObject> { it.optBoolean("direct") }
-                .thenBy { it.optLong("latency_ms", Long.MAX_VALUE) }
-        )
-        val offline = rows.filterNot { isOnline(it) }
-        peersCountHeader.text = "互联设备（已连接 ${online.size} · 未连接 ${offline.size}）"
-
-        val selfId = MynetAgentNative.getState().nodeId
+        lastPeersSnapshot = snapKey
+        resetRows()
+        peersCountHeader.text = "互联设备（已连接 $connected · 未连接 ${rows.size - connected}）"
+        if (rows.isEmpty()) peersContainer.addView(peerGroupLabel("暂无链路数据，连接状态未知", "#94A3B8"))
         if (selfId.isNotBlank()) {
             val selfObj = JSONObject()
                 .put("id", selfId)
@@ -4109,11 +4134,16 @@ class MainActivity : AppCompatActivity() {
                 .put("latency_ms", 0)
                 .put("rx", 0)
                 .put("tx", 0)
-            peersContainer.addView(peerRowCard(selfObj, true, selfId) { showPeerDetail(selfObj, true) })
+            peersContainer.addView(peerRowCard(selfObj, selfId))
+        }
+        if (discovered.isNotEmpty()) {
+            peersContainer.addView(peerGroupLabel("本次局域网发现 ${discovered.size} 台", ink("#2563EB", "#60A5FA")))
+            discovered.forEach { peersContainer.addView(peerRowCard(it, selfId)) }
         }
         if (online.isNotEmpty()) {
-            peersContainer.addView(peerGroupLabel("已连接 ${online.size}", "#15803D"))
-            online.forEach { peersContainer.addView(peerRowCard(it, true, selfId)) }
+            val title = if (discovered.isEmpty()) "已连接" else "其他已连接设备"
+            peersContainer.addView(peerGroupLabel("$title ${online.size}", "#15803D"))
+            online.forEach { peersContainer.addView(peerRowCard(it, selfId)) }
         }
         if (offline.isNotEmpty()) {
             val label = TextView(this).apply {
@@ -4129,7 +4159,7 @@ class MainActivity : AppCompatActivity() {
             }
             peersContainer.addView(label)
             if (offlineExpanded) {
-                offline.forEach { peersContainer.addView(peerRowCard(it, false, selfId)) }
+                offline.forEach { peersContainer.addView(peerRowCard(it, selfId)) }
             }
         }
     }
@@ -4160,148 +4190,144 @@ class MainActivity : AppCompatActivity() {
             DeviceKind.MOBILE -> R.drawable.ic_device_mobile
             DeviceKind.UNKNOWN -> R.drawable.ic_device_unknown
         }
-        return iconTile(icon, if (offline) "#687990" else kind.tint).apply {
+        return iconTile(icon, if (offline) ink("#687990", "#B3C2D7") else kind.tint).apply {
             contentDescription = kind.label
             setPadding(dp(6), dp(6), dp(6), dp(6))
         }
     }
 
-    private fun indicator(icon: Int, ink: String, description: String, pulse: Boolean) =
-        ImageView(this).apply {
-            val color = Color.parseColor(ink)
-            contentDescription = description
-            setImageResource(icon)
-            setColorFilter(color)
-            val dim = androidx.core.graphics.ColorUtils.setAlphaComponent(color, 34)
-            val plate = roundBg(ink, 5).also { it.setColor(dim) }
-            background = plate
-            setPadding(0, dp(1), 0, dp(1))
-            layoutParams = LinearLayout.LayoutParams(dp(24), dp(17)).apply {
-                topMargin = dp(2)
-                bottomMargin = dp(2)
-            }
-            if (pulse && android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                android.animation.ValueAnimator.ofArgb(color, color, dim).apply {
-                    duration = 530
-                    addUpdateListener {
-                        plate.setColor(it.animatedValue as Int)
-                        setColorFilter(if (it.animatedFraction < 0.64f) Color.WHITE else color)
-                    }
-                    start()
-                }
-            }
-        }
-
-    private fun nodeIndicators(id: String, utc: Boolean, active: Boolean, direct: Boolean, ms: Long, rx: Long, tx: Long) =
-        LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), 0, 0, 0)
-            val sample = NodeSample(cloudProfiles[id]?.heartbeat ?: 0, rx, tx)
-            val old = nodeSamples.put(id, sample)
-            val managedOnline = presence[id] == "online"
-            addView(indicator(R.drawable.ic_device_heart,
-                if (managedOnline) "#008658" else "#748399", deviceLabel(id),
-                managedOnline && sample.newHeartbeat(old, System.currentTimeMillis() / 1000)))
-            val tone = when {
-                !active || ms <= 0 -> "#748399"
-                ms <= 150 -> "#008658"
-                ms <= 400 -> "#BE6907"
-                else -> "#CC354A"
-            }
-            val description = when {
-                !active -> "未连接"
-                utc -> "UTC · TCP"
-                direct -> "直连"
-                else -> "中继"
-            }
-            addView(indicator(if (active) R.drawable.ic_device_link else R.drawable.ic_device_broken,
-                tone, description, active && sample.newTraffic(old)))
-        }
-
-    private fun peerRowCard(
-        p: JSONObject,
-        online: Boolean,
-        selfId: String,
-        onClick: (() -> Unit)? = null,
-    ): LinearLayout {
-        val ip = p.optString("ip").ifBlank { "-" }
-        val nodeId = p.optString("id")
-        val peerName = displayNodeName(nodeId)
-        val direct = p.optBoolean("direct")
-        val latMs = p.optLong("latency_ms", 0)
-        val rx = p.optLong("rx", 0)
-        val tx = p.optLong("tx", 0)
-        val isSelf = nodeId.isNotBlank() && nodeId == selfId
-
-        val rowCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+    private fun peerRowCard(p: JSONObject, selfId: String): LinearLayout {
+        val id = p.optString("id")
+        val local = id.isNotBlank() && id == selfId
+        val name = displayNodeName(id)
+        val kind = if (local) DeviceKind.ANDROID else cloudProfiles[id]?.kind ?: DeviceKind.resolve("", name)
+        val surface = ink("#FFFFFF", "#1E293B")
+        val online = local || heartbeatOnline(id)
+        var current = p
+        val row = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = roundBg(when { isSelf -> "#E9F1FF"; !online -> "#F4F6FA"; direct -> "#EDF9F6"; else -> "#F2F0FF" }, 13)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-            alpha = if (online) 1f else 0.62f
-            setOnClickListener {
-                if (onClick != null) onClick() else showPeerDetail(p, isSelf)
-            }
+            minimumHeight = dp(72)
+            setPadding(dp(8), dp(8), dp(4), dp(8))
+            if (local) background = roundBg(ink("#EFF6FF", "#172F59"), 12)
+            else background = android.graphics.drawable.LayerDrawable(arrayOf(
+                roundBg(ink("#E2E8F0", "#334155"), 0), roundBg(surface, 0)
+            )).apply { setLayerInset(1, 0, 0, 0, dp(1)) }
+            setOnClickListener { showPeerDetail(current, local) }
         }
-
-        val kind = if (isSelf) DeviceKind.ANDROID else cloudProfiles[nodeId]?.kind
-            ?: DeviceKind.resolve("", peerName)
-        rowCard.addView(deviceTile(kind, presence[nodeId] == "offline"))
-        val leftCol = LinearLayout(this).apply {
+        row.addView(FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(10) }
+            addView(deviceTile(kind, !online).apply {
+                if (name == id) importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, FrameLayout.LayoutParams(dp(40), dp(40)))
+            if (!local) addView(View(this@MainActivity).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                background = roundBg(if (online) "#22C55E" else "#94A3B8", 7).apply {
+                    setStroke(dp(2), Color.parseColor(surface))
+                }
+            }, FrameLayout.LayoutParams(dp(13), dp(13), Gravity.BOTTOM or Gravity.END))
+        })
+        val announcement = TextView(this).apply {
+            text = "已收到局域网公告"
+            textSize = 11f
+            setTextColor(Color.parseColor(ink("#475569", "#CBD5E1")))
+            visibility = View.GONE
+        }
+        row.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        leftCol.addView(TextView(this).apply {
-            text = if (peerName == nodeId) ip else peerName
-            textSize = 14f
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#122541"))
+            addView(TextView(this@MainActivity).apply {
+                text = if (name == id) kind.label else name
+                textSize = 15f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(Color.parseColor(ink("#122541", "#F1F5F9")))
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = p.optString("ip").ifBlank { "—" }
+                textSize = 13f
+                fontFeatureSettings = "tnum"
+                setTextColor(Color.parseColor(ink("#64748B", "#CBD5E1")))
+                setSingleLine()
+                androidx.core.widget.TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                    this, 9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            })
+            addView(announcement)
         })
-        leftCol.addView(TextView(this).apply {
-            text = if (peerName == nodeId) kind.label else ip
+        val badge = TextView(this).apply {
+            gravity = Gravity.CENTER
             textSize = 12f
-            setTextColor(Color.parseColor("#465C79"))
-        })
-        if (!isSelf) leftCol.addView(TextView(this).apply {
-            text = "↓ ${fmtBytes(rx)}    ↑ ${fmtBytes(tx)}"
-            textSize = 11f
-            setTextColor(Color.parseColor("#546984"))
-        })
-
-        val rightCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-        }
-        val relayed = !direct || p.optString("transport") == "utc_tcp" || p.optString("connection_status") == "relay"
-        val (label, fullLabel, badgeFg, badgeBg) = when {
-            isSelf -> listOf("本机", "本机", "#2563EB", "#DBEAFE")
-            !online -> listOf("N", "未连接", "#64748B", "#E2E8F0")
-            relayed -> listOf("R", if (p.optString("transport") == "utc_tcp") "中继（UTC · TCP）" else "中继", "#B45309", "#FEF3C7")
-            p.optBoolean("lan_direct") -> listOf("L", "局域网直连", "#2563EB", "#DBEAFE")
-            else -> listOf("D", "普通直连", "#15803D", "#DCFCE7")
-        }
-        val showDelay = !isSelf && online && latMs > 0
-        val badgeText = if (showDelay) "$label ${latMs}ms" else label
-        val badgeDesc = if (showDelay) "$fullLabel ${latMs}ms" else fullLabel
-        rightCol.addView(TextView(this).apply {
-            text = badgeText
-            contentDescription = badgeDesc
-            textSize = 11f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor(badgeFg))
-            background = roundBg(badgeBg, 6)
-            setPadding(dp(7), dp(2), dp(7), dp(2))
+            setSingleLine()
+            maxLines = 1
+            minWidth = dp(if (local) 48 else 28)
+            minHeight = dp(22)
+            setPadding(dp(if (local) 8 else 6), dp(2), dp(if (local) 8 else 6), dp(2))
+        }
+        val delay = TextView(this).apply {
+            textSize = 12f
+            gravity = Gravity.CENTER
+            fontFeatureSettings = "tnum"
+            setSingleLine()
+            maxLines = 1
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        row.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            // Reserve the four-digit RTT even when the current path has no measurement.
+            val columnWidth = maxOf(dp(66), kotlin.math.ceil(delay.paint.measureText("8888ms")).toInt() + dp(4),
+                if (local) kotlin.math.ceil(badge.paint.measureText("本机")).toInt() + dp(20) else 0)
+            layoutParams = LinearLayout.LayoutParams(columnWidth, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = dp(8) }
+            addView(badge, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            if (!local) addView(delay, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) })
         })
-        rowCard.addView(leftCol)
-        rowCard.addView(rightCol)
-        if (!isSelf) rowCard.addView(nodeIndicators(nodeId, p.optString("transport") == "utc_tcp", online, direct, latMs, rx, tx))
-        return rowCard
+        val update: (JSONObject) -> Unit = { next ->
+            current = next
+            val path = if (local) PeerPath.L else next.path()
+            val discovery = when {
+                local -> null
+                next.optBoolean("lan_discovered") -> if (path == PeerPath.N) "已发现 · 尚未连接" else "本次入网已发现"
+                next.optBoolean("lan_notice") -> "已收到局域网公告"
+                next.optBoolean("local_reply") -> "已验证局域网应答"
+                else -> null
+            }
+            announcement.visibility = if (discovery != null) View.VISIBLE else View.GONE
+            if (discovery != null && announcement.text != discovery) announcement.text = discovery
+            val ms = if (local) null else path.rtt(next.optLong("latency_ms"))
+            if (badge.tag != path) {
+                badge.tag = path
+                val (fg, bg) = ink(path.light, path.dark).split(" ")
+                badge.text = if (local) "本机" else path.name
+                badge.setTextColor(Color.parseColor(fg))
+                badge.background = roundBg(bg, 6)
+            }
+            val value = ms?.let { "${it}ms" }.orEmpty()
+            val pathLabel = if (path == PeerPath.T && next.optString("connection_status") == "relay") {
+                "TCP 连接（UTC · TCP，中继）"
+            } else path.label
+            badge.contentDescription = if (local) "本机" else listOfNotNull(
+                deviceLabel(id),
+                "${path.name}，$pathLabel",
+                ms?.let { "${it}毫秒" },
+                if (path == PeerPath.L) "LAN2 当前端点已验证" else null
+            ).joinToString("，")
+            if (delay.text.toString() != value) {
+                delay.text = value
+                delay.setTextColor(Color.parseColor(when {
+                    ms == null || ms <= 150 -> ink("#15803D", "#4ADE80")
+                    ms <= 400 -> ink("#D97706", "#FBBF24")
+                    else -> ink("#DC2626", "#F87171")
+                }))
+            }
+        }
+        update(p)
+        if (!local) rowUpdates[id] = update
+        return row
     }
 
     private fun showPeerDetail(p: JSONObject, isSelf: Boolean) {
@@ -4344,7 +4370,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             background = roundBg("#EEF4FF", 14)
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            addView(deviceTile(kind))
+            addView(deviceTile(kind, !isSelf && !heartbeatOnline(nodeId)))
             addView(TextView(this@MainActivity).apply {
                 text = "${if (peerName != nodeId) peerName else "未命名设备"}\n${kind.label}"
                 textSize = 15f
@@ -4356,13 +4382,15 @@ class MainActivity : AppCompatActivity() {
         detailRow("节点 ID", nodeId.ifBlank { "-" })
         detailRow("虚拟 IP", ip)
         detailRow("设备管理", deviceLabel(nodeId))
-        if (!isSelf) detailRow("本机到此设备", if (p.optString("transport") == "utc_tcp") "R · 中继（UTC · TCP）" else when (p.optString("connection_status")) {
-            "direct" -> if (p.optBoolean("lan_direct")) "L · 局域网直连" else "D · 普通直连"
-            "relay" -> "R · 中继"
-            "disconnected" -> "N · 未连接"
-            else -> "N · 未连接"
-        })
-        if (latMs > 0) detailRow("延迟", "${latMs} ms")
+        if (!isSelf) {
+            val path = p.path()
+            if (p.optBoolean("lan_discovered")) detailRow("局域网发现", "本次入网已发现")
+            detailRow("本机到此设备", "${path.name} · ${path.label}")
+            if (path == PeerPath.T) detailRow("底层链路", p.optString("connection_status"))
+            if (path == PeerPath.L) detailRow("LAN2", "当前端点已验证")
+            path.rtt(latMs)?.let { detailRow("延迟", "${it}ms") }
+            if (path != PeerPath.N) rates[nodeId]?.let { detailRow("速率", it) }
+        }
         detailRow("收 / 发", "↓${fmtBytes(rx)}  ↑${fmtBytes(tx)}")
 
         // 自己的设备给详细信息；朋友的只给基础信息

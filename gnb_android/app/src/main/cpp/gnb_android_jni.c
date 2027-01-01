@@ -701,8 +701,25 @@ static int is_public_ipv4(uint32_t addr_nbo) {
     return 1;
 }
 
+JNIEXPORT void JNICALL
+Java_club_mynet_gnb_GnbNative_nativeLanContext(JNIEnv *env, jclass clazz, jint localV4, jint gatewayV4, jlong networkHandle) {
+    (void)env; (void)clazz;
+#ifdef GNB_ANDROID_WIFI_CONTEXT
+    if (pthread_mutex_trylock(&g_state_lock) != 0) return;
+    if (g_running && g_gnb_core)
+        gnb_android_wifi_context(g_gnb_core,(uint32_t)localV4,(uint32_t)gatewayV4
+#if GNB_ANDROID_WIFI_CONTEXT >= 2
+            ,(uint64_t)networkHandle
+#endif
+        );
+    pthread_mutex_unlock(&g_state_lock);
+#else
+    (void)localV4; (void)gatewayV4;
+#endif
+}
+
 JNIEXPORT jstring JNICALL
-Java_club_mynet_gnb_GnbNative_nativePeerSnapshot(JNIEnv *env, jclass clazz, jint localV4, jint gatewayV4) {
+Java_club_mynet_gnb_GnbNative_nativePeerSnapshot(JNIEnv *env, jclass clazz, jint localV4, jint gatewayV4, jlong networkHandle) {
     (void)clazz;
     char buf[16384];
     size_t off = 0;
@@ -716,6 +733,13 @@ Java_club_mynet_gnb_GnbNative_nativePeerSnapshot(JNIEnv *env, jclass clazz, jint
         return (*env)->NewStringUTF(env, "[]");
     }
 
+#ifdef GNB_ANDROID_WIFI_CONTEXT
+    gnb_android_wifi_context(g_gnb_core,(uint32_t)localV4,(uint32_t)gatewayV4
+#if GNB_ANDROID_WIFI_CONTEXT >= 2
+            ,(uint64_t)networkHandle
+#endif
+        );
+#endif
     gnb_ctl_block_t *ctl = g_gnb_core->ctl_block;
     uint64_t node_num = ctl->node_zone->node_num;
     uint64_t local_uuid = g_gnb_core->local_node->uuid64;
@@ -788,6 +812,18 @@ Java_club_mynet_gnb_GnbNative_nativePeerSnapshot(JNIEnv *env, jclass clazz, jint
         }
         /* A NAT hairpin also has an on-link endpoint. Old cores without
          * per-peer signed evidence must fall back to the ordinary label. */
+        int local_reply = 0;
+#ifdef GNB_ANDROID_LOCAL_REPLY
+        local_reply = gnb_android_local_reply(g_gnb_core,i,(uint32_t)localV4,(uint32_t)gatewayV4);
+#endif
+        int discovered = 0;
+#if GNB_ANDROID_WIFI_CONTEXT >= 2
+        discovered = gnb_android_lan_discovered(g_gnb_core,i,link != LINK_DOWN);
+#endif
+        int notice = 0;
+#ifdef GNB_ANDROID_LAN_NOTICE
+        notice = gnb_android_lan_notice(g_gnb_core,i,(uint32_t)localV4);
+#endif
         int lan = 0;
 #ifdef GNB_ANDROID_WIFI_PROOF
         lan = link == LINK_V4 && !transport[0] &&
@@ -805,7 +841,7 @@ Java_club_mynet_gnb_GnbNative_nativePeerSnapshot(JNIEnv *env, jclass clazz, jint
         static uint64_t reported[256];
         static unsigned samples;
         unsigned tail=ntohl(n->tun_addr4.s_addr)&255;
-        if (samples<160 && ((tail>=181 && tail<=184) || tail==189 || tail==194) && now>=reported[tail]+5) {
+        if (samples<600 && ((tail>=181 && tail<=184) || tail==189 || tail==194) && now>=reported[tail]+5) {
             ++samples;
             reported[tail]=now;
             const char *reason=link!=LINK_V4?"no-direct-v4":transport[0]?"transport":
@@ -813,11 +849,11 @@ Java_club_mynet_gnb_GnbNative_nativePeerSnapshot(JNIEnv *env, jclass clazz, jint
                 ntohl(n->udp_sockaddr4.sin_addr.s_addr)==(uint32_t)gatewayV4?"gateway":
                 !mobile_wifi_endpoint(interfaces,n->udp_sockaddr4)?"off-link":
                 lan?"verified":"on-link-unverified";
-            __android_log_print(ANDROID_LOG_INFO,"WifiProof","peer=%u path=%s lan=%d",tail,reason,lan);
+            __android_log_print(ANDROID_LOG_INFO,"WifiProof","peer=%u path=%s lan=%d notice=%d local_reply=%d discovered=%d",tail,reason,lan,notice,local_reply,discovered);
         }
 #endif
         off += (size_t)snprintf(buf + off, sizeof(buf) - off,
-                 "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"wan_ip\":\"%s\",\"transport\":\"%s\",\"connection_status\":\"%s\",\"direct\":%s,\"lan_direct\":%s,\"latency_ms\":%lld,"
+                 "%s{\"id\":\"%llu\",\"ip\":\"%s\",\"wan_ip\":\"%s\",\"transport\":\"%s\",\"connection_status\":\"%s\",\"direct\":%s,\"lan_direct\":%s,\"lan_notice\":%s,\"local_reply\":%s,\"lan_discovered\":%s,\"latency_ms\":%lld,"
                  "\"rx\":%llu,\"tx\":%llu,\"last_seen\":%llu,\"exit_order\":%d,\"exit_ready\":%s,\"session\":%llu}",
                  first ? "" : ",",
                  (unsigned long long)n->uuid64,
@@ -825,8 +861,8 @@ Java_club_mynet_gnb_GnbNative_nativePeerSnapshot(JNIEnv *env, jclass clazz, jint
                  wan_ip4,
                  transport,
                  direct ? "direct" : link == LINK_RELAY ? "relay" : "disconnected",
-                 direct ? "true" : "false", lan ? "true" : "false",
-                 latency_ms,
+                 direct ? "true" : "false", lan ? "true" : "false", notice ? "true" : "false",
+                 local_reply ? "true" : "false", discovered ? "true" : "false", latency_ms,
                  (unsigned long long)n->out_bytes,
                  (unsigned long long)n->in_bytes,
                  (unsigned long long)seen, order, eligible ? "true" : "false",

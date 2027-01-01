@@ -1,6 +1,12 @@
 package club.mynet.gnb
 
 fun main() {
+    check(deviceOnline("online", 1000, 1180))
+    check(!deviceOnline("online", 1000, 1181))
+    check(!deviceOnline("offline", 1000, 1000))
+    check(!deviceOnline("unknown", 1000, 1000))
+    check(!deviceOnline("online", 1001, 1000))
+    check(DeviceKind.values().size == 15)
     check(DeviceKind.resolve("darwin", "Mac14,12") == DeviceKind.MACMINI)
     check(DeviceKind.resolve("macOS", "Mac 笔记本") == DeviceKind.LAPTOP)
     check(DeviceKind.resolve("linux", "OpenWrt") == DeviceKind.ROUTER)

@@ -16,7 +16,7 @@ internal enum class DeviceKind(val label: String, val tint: String, pattern: Str
     LINUX("Linux", "#087F99", "linux|ubuntu|debian|centos|fedora|alpine|rocky|red hat|archlinux"),
     SERVER("服务器", "#B46219", "server|服务器"),
     MOBILE("手机", "#5467BC", "手机|smartphone"),
-    UNKNOWN("设备类型未知", "#64748B", "(?!)");
+    UNKNOWN("设备类型未知", "#2875B9", "(?!)");
 
     private val matcher = Regex(pattern, RegexOption.IGNORE_CASE)
 
@@ -36,6 +36,9 @@ internal enum class DeviceKind(val label: String, val tint: String, pattern: Str
         }
     }
 }
+
+internal fun deviceOnline(status: String, heartbeat: Long, now: Long = System.currentTimeMillis() / 1000) =
+    status == "online" && heartbeat > 0 && now - heartbeat in 0L..180L
 
 internal data class NodeSample(val heartbeat: Long, val rx: Long, val tx: Long) {
     fun newHeartbeat(old: NodeSample?, now: Long) = old != null && old.heartbeat > 0 &&

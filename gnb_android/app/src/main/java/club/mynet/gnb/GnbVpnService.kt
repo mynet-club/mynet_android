@@ -531,7 +531,7 @@ class GnbVpnService : VpnService() {
             n.startsWith("dummy")
     }
 
-    internal data class WifiDisplayInfo(val localV4: Int, val gatewayV4: Int, val ifName: String)
+    internal data class WifiDisplayInfo(val localV4: Int, val gatewayV4: Int, val ifName: String, val networkHandle: Long)
 
     internal fun wifiDisplayPath(): WifiDisplayInfo? {
         val network = activeNetwork ?: return null
@@ -572,7 +572,7 @@ class GnbVpnService : VpnService() {
         return WifiDisplayInfo(
             java.nio.ByteBuffer.wrap(local.address).int,
             java.nio.ByteBuffer.wrap(gateway.address).int,
-            ifName
+            ifName, network.networkHandle
         )
     }
 
@@ -620,6 +620,7 @@ class GnbVpnService : VpnService() {
             val next = preferredNetwork(availableNetworks, prev, ::path)
             if (prev == next) return
             activeNetwork = next
+            refreshLanContext()
             val wasLost = networkWasLost
             networkWasLost = next == null
             runCatching { setUnderlyingNetworks(next?.let { arrayOf(it) }) }
@@ -636,6 +637,7 @@ class GnbVpnService : VpnService() {
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
                 vpnExec.execute {
                     if (destroyed || networkCallback !== this || network !in availableNetworks) return@execute
+                    if (network == activeNetwork) refreshLanContext()
                     if (cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) != true) return@execute
                     val addresses = properties.linkAddresses.mapNotNull {
                         (it.address as? java.net.Inet4Address)?.hostAddress
@@ -746,7 +748,14 @@ class GnbVpnService : VpnService() {
         runCatching { cm.unregisterNetworkCallback(cb) }
     }
 
+    // LAN registration must also work with the node list closed.
+    private fun refreshLanContext() {
+        val path = runCatching { wifiDisplayPath() }.getOrNull()
+        GnbNative.nativeLanContext(path?.localV4 ?: 0, path?.gatewayV4 ?: 0, path?.networkHandle ?: 0L)
+    }
+
     private fun startStatusReporter() {
+        refreshLanContext()
         statusTask?.cancel(false)
         val tunnel = tunInterface ?: return
         scheduleNextStatusPoll(tunnel, controlGeneration, 1000L, ++pollEpoch, rebound = isReconnecting)
@@ -778,6 +787,7 @@ class GnbVpnService : VpnService() {
             runCatching {
                 val raw = GnbNative.nativeGetStatusSummary()
                 if (epoch != pollEpoch || tunInterface !== tunnel || userStopped) return@schedule
+                refreshLanContext()
                 pushStatsToAgent(raw, generation)
                 // Retry after first traffic if startup status was busy or the
                 // five-second Agent heartbeat limiter coalesced a fast rebind.
