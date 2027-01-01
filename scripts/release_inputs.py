@@ -18,8 +18,7 @@ PINS = {'gnb': (ROOT / 'gnb.revision').read_text().strip(),
 if (LOCK.get("gnb_scope") != "public-beta" or
         LOCK.get("gnb_checkout") != "45b3607510540cc704ef288d38c0e8452133ccc0" or
         PINS['gnb'] != "c92422874fac6d0087640e836042dbce90ed516d" or
-        LOCK["version"] != "1.7.0-beta-rc.4" or
-        LOCK["components"]["gnb"] != LOCK["version"] or
+        LOCK["components"]["gnb"] != "1.7.0-beta-rc.4" or
         LOCK["components"]["gnb_protocol"] != "1.7.0"):
     raise SystemExit("Unapproved GNB public beta inputs")
 
@@ -73,8 +72,8 @@ if __name__ == '__main__':
     if args.version != LOCK['version'] or not re.fullmatch(r'\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?', args.version):
         parser.error('Version differs from release-inputs.json')
     build = LOCK['build']
-    if type(build) is not int or not 10805 < build <= 2100000000 or os.getenv('MYNET_ANDROID_VERSION_CODE', str(build)) != str(build):
-        parser.error('Expected locked versionCode above private build 10805 and within the Android distribution limit')
+    if type(build) is not int or not 10806 < build <= 2100000000 or os.getenv('MYNET_ANDROID_VERSION_CODE', str(build)) != str(build):
+        parser.error('Expected locked versionCode above private build 10806 and within the Android distribution limit')
     if args.stage:
         stage(args.stage)
     elif args.verify:
