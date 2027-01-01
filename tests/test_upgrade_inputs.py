@@ -40,7 +40,7 @@ class UpgradeInputs(unittest.TestCase):
                 dest.write_bytes((ROOT / dest.relative_to(root)).read_bytes())
             for code, override, valid in (
                 (lock["build"], lock["build"], True),
-                (10807, 10807, False),
+                (10808, 10808, False),
                 (lock["build"], 10779, False),
                 (2100000001, 2100000001, False),
             ):
