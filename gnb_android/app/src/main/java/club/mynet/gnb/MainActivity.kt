@@ -2284,8 +2284,7 @@ class MainActivity : AppCompatActivity() {
         val group4 = makeCard().apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12)
         }
-        val verName = runCatching { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0" }.getOrDefault("1.0")
-        val (aboutRow, _) = makeSettingsMenuRow("关于", "MyNet v$verName") { switchSettingsSubTab(7) }
+        val (aboutRow, _) = makeSettingsMenuRow("关于", getString(R.string.mynet_product_name)) { switchSettingsSubTab(7) }
         group4.addView(aboutRow)
         menuCol.addView(group4)
 
@@ -3178,7 +3177,7 @@ class MainActivity : AppCompatActivity() {
             background = blueSurface(22)
             setPadding(dp(20), dp(24), dp(20), dp(24))
             addView(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_mynet_brand) }, dp(56), dp(56))
-            addView(sectionTitle("MyNet").apply {
+            addView(sectionTitle(getString(R.string.mynet_product_name)).apply {
                 setTextColor(Color.WHITE)
                 textSize = 24f
                 setPadding(0, dp(8), 0, dp(4))

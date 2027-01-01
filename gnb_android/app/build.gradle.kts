@@ -51,6 +51,8 @@ android {
         targetSdk = 35
         versionCode = verCode
         versionName = verName
+        resValue("string", "mynet_product_name",
+            if (verName == releaseInputs["version"]) releaseInputs["display_name"] as String else "MyNet v$verName")
         for (key in listOf("agent", "gnb", "gnb_protocol", "utc")) {
             val locked = componentVersions[key] as String
             require(locked.matches(Regex("""[0-9]+[.][0-9]+[.][0-9]+(-[a-zA-Z0-9.-]+)?""")))
