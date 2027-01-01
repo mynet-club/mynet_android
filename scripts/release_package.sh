@@ -36,15 +36,10 @@ MYNET_UTC_ROOT="$ROOT/../mynet_utc" make -C "$ROOT" verify-16k APK_TO_CHECK="$AP
 
 echo "▸ 校验签名"
 [ -x "$APKSIGNER" ] || { echo "✗ 缺 apksigner: $APKSIGNER" >&2; exit 1; }
-"$APKSIGNER" verify --print-certs "$APK" > /tmp/mynet-apk-certs.txt 2>&1 || {
-  echo "✗ 签名校验失败（是否漏了签名材料？）" >&2
-  cat /tmp/mynet-apk-certs.txt >&2
-  exit 1
-}
-grep -q "Signer #1 certificate SHA-256" /tmp/mynet-apk-certs.txt || {
-  echo "✗ 未找到签名者证书，拒绝打包" >&2
-  exit 1
-}
+certs=$(mktemp)
+trap 'rm -f "$certs"' EXIT
+"$APKSIGNER" verify --print-certs "$APK" > "$certs"
+python3 "$ROOT/scripts/verify_upgrade_signer.py" "$certs"
 
 echo "▸ 校验 16KB 页对齐（zipalign -c -P 16 4）"
 [ -x "$ZIPALIGN" ] || { echo "✗ 缺 zipalign: $ZIPALIGN" >&2; exit 1; }
@@ -52,7 +47,7 @@ echo "▸ 校验 16KB 页对齐（zipalign -c -P 16 4）"
 
 mkdir -p "$OUT_DIR"
 cp "$APK" "$OUT_DIR/$NAME"
-cp /tmp/mynet-apk-certs.txt "$OUT_DIR/mynet_android_arm64_v$VERSION.signature.txt"
+cp "$certs" "$OUT_DIR/mynet_android_arm64_v$VERSION.signature.txt"
 if command -v sha256sum >/dev/null 2>&1; then
   (cd "$OUT_DIR" && sha256sum "$NAME" > "$NAME.sha256")
 else
@@ -61,4 +56,4 @@ fi
 
 echo "✓ $OUT_DIR/$NAME"
 cat "$OUT_DIR/$NAME.sha256"
-grep "Signer #1 certificate SHA-256" /tmp/mynet-apk-certs.txt | sed 's/^ */  证书 /'
+grep "Signer #1 certificate SHA-256" "$certs" | sed 's/^ */  证书 /'

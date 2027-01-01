@@ -22,6 +22,10 @@ val verCode: Int = ((findProperty("verCode") as String?)
     ?: System.getenv("MYNET_ANDROID_VERSION_CODE")
     ?: (releaseInputs["build"] as Number).toString()).toInt()
 
+require(verCode in (releaseInputs["build"] as Number).toInt()..2100000000) {
+    "Android versionCode cannot precede the locked build or exceed 2100000000"
+}
+
 // ── 签名材料不入库：由发版机上的 keystore.properties 提供 ──
 //   MYNET_ANDROID_KEYSTORE_PROPS=/opt/mynet-club/secrets/android/keystore.properties
 // 缺省路径按发版机约定（/opt/mynet-club/{mynet_android,secrets}）。
