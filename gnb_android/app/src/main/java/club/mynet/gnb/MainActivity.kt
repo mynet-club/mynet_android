@@ -3183,7 +3183,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dp(8), 0, dp(4))
             })
             addView(TextView(this@MainActivity).apply {
-                text = "v$verName" + (verCode?.let { "  (构建号 $it)" } ?: "")
+                text = "MyNet · ${BuildConfig.RELEASE_BUILD}\nv$verName" + (verCode?.let { "  (构建号 $it)" } ?: "")
                 setTextColor(Color.parseColor("#DFEDFF"))
             })
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })

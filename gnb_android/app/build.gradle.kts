@@ -45,12 +45,17 @@ android {
     namespace = "club.mynet.gnb"
     compileSdk = 35
 
+    buildFeatures { buildConfig = true }
     defaultConfig {
         applicationId = "club.mynet.gnb"
         minSdk = 26
         targetSdk = 35
         versionCode = verCode
         versionName = verName
+        val buildId = releaseInputs["release_build"] as String
+        require(buildId.matches(Regex("[0-9a-f]{8}")))
+        val releaseBuild = if (verName == releaseInputs["version"]) buildId else "dev"
+        buildConfigField("String", "RELEASE_BUILD", "\"$releaseBuild\"")
         resValue("string", "mynet_product_name",
             if (verName == releaseInputs["version"]) releaseInputs["display_name"] as String else "MyNet v$verName")
         for (key in listOf("agent", "gnb", "gnb_protocol", "utc")) {

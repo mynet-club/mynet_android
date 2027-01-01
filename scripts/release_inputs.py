@@ -14,6 +14,9 @@ PINS = {'gnb': (ROOT / 'gnb.revision').read_text().strip(),
         'agent': LOCK['agent'], 'utc': LOCK['utc'], 'xfer': LOCK['xfer']}
 
 
+if not re.fullmatch(r"[0-9a-f]{8}", LOCK.get("release_build", "")):
+    raise SystemExit("Invalid MyNet release build")
+
 # Admission binds this public beta to the audited source and release table.
 if (LOCK.get("gnb_scope") != "public-beta" or
         LOCK.get("gnb_checkout") != "45b3607510540cc704ef288d38c0e8452133ccc0" or
