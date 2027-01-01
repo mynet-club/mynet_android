@@ -16,9 +16,9 @@ PINS = {'gnb': (ROOT / 'gnb.revision').read_text().strip(),
 
 # Admission binds this public beta to the audited source and release table.
 if (LOCK.get("gnb_scope") != "public-beta" or
-        LOCK.get("gnb_checkout") != "79865671550522ca7d29cdda3c60c3098207924a" or
-        PINS['gnb'] != "ad853e98f7b28eeff2dc7707d35869ce17aef383" or
-        LOCK["version"] != "1.7.0-beta-rc.2" or
+        LOCK.get("gnb_checkout") != "45b3607510540cc704ef288d38c0e8452133ccc0" or
+        PINS['gnb'] != "c92422874fac6d0087640e836042dbce90ed516d" or
+        LOCK["version"] != "1.7.0-beta-rc.4" or
         LOCK["components"]["gnb"] != LOCK["version"] or
         LOCK["components"]["gnb_protocol"] != "1.7.0"):
     raise SystemExit("Unapproved GNB public beta inputs")
