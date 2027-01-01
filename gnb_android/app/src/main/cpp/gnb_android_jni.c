@@ -175,8 +175,28 @@ unsigned mynet_android_peer_missed(uint32_t addr) {
 static _Atomic int64_t last_request_ms;
 static int64_t watch_until_ms;
 
+// Session counters only. Do not persist packet contents or host identifiers.
+static atomic_uint raw_ip, invalid_udp, delivered_ip, wrong_source, bad_header;
+static uint32_t local_tun_ip;
+void mynet_rx_observe(int valid, int ipframe) {
+    if (!valid) atomic_fetch_add(&invalid_udp, 1);
+    if (ipframe) atomic_fetch_add(&raw_ip, 1);
+}
+
+static void inspect_ipv4(const unsigned char *p, size_t len) {
+    if (len < 20 || p[0] >> 4 != 4) return;
+    size_t h = (p[0] & 15) * 4;
+    if (h < 20 || h > len) return;
+    if (memcmp(p + 12, &local_tun_ip, 4)) atomic_fetch_add(&wrong_source, 1);
+    unsigned sum = 0;
+    for (size_t i = 0; i < h; i += 2) sum += ((unsigned)p[i] << 8) | p[i+1];
+    while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+    if (sum != 65535) atomic_fetch_add(&bad_header, 1);
+}
+
 static int observe_read(int fd, void *packet, size_t length) {
     if (mynet_smart_dns_consume(fd, packet, length)) return 1;
+    inspect_ipv4(packet, length);
     if (mobile_expects_reply(packet, length)) {
         int64_t now = monotonic_now_ms();
         uint32_t dst;
@@ -199,6 +219,7 @@ static int observe_write(const void *packet, size_t length, void *tmp, size_t ca
         memcpy(&src, (const uint8_t *)packet + 12, sizeof src);
         peer_reply(&stalled_peers, src);
     }
+    atomic_fetch_add(&delivered_ip, 1);
     window_delivery(&unanswered_requests, packet, length);
     return mynet_smart_dns_rewrite(packet, length, tmp, capacity);
 }
@@ -301,6 +322,7 @@ static void *android_primary_loop(void *arg) {
     mobile_exit_schedule schedule = {0};
     unsigned tick = 0;
     int last_path[GNB_PROXY_MAX_EXITS] = {0};
+    uint64_t last_tx[GNB_PROXY_MAX_EXITS] = {0}, last_rx[GNB_PROXY_MAX_EXITS] = {0};
     while (atomic_load(&g_running) && NULL != core &&
            GNB_CORE_FLAG_START == core->ctl_block->core_zone->gnb_core_flag) {
         if (0 == gettimeofday(&core->now_timeval, NULL)) {
@@ -311,9 +333,23 @@ static void *android_primary_loop(void *arg) {
         }
         gnb_log_file_open_rotate(core->log, 0);
         mobile_exit_tick(core, &schedule, tick);
-        for (size_t j = 0; j < g_exits.count && tick <= 90; ++j) {
+        if (tick <= 300 && tick % 3 == 0 && g_exits.count) {
+            LOGI("rxstats t=%u frames=%u invalid=%u tun=%u wrong_src=%u bad_header=%u", tick,
+                 atomic_load(&raw_ip), atomic_load(&invalid_udp), atomic_load(&delivered_ip),
+                 atomic_load(&wrong_source), atomic_load(&bad_header));
+        }
+        for (size_t j = 0; j < g_exits.count && tick <= 300; ++j) {
             gnb_node_t *peer = GNB_HASH32_UINT64_GET_PTR(core->uuid_node_map, g_exits.ids[j]);
             if (!peer) continue;
+            if (tick % 3 == 0 && (peer->in_bytes != last_tx[j] || peer->out_bytes != last_rx[j])) {
+                last_tx[j] = peer->in_bytes;
+                last_rx[j] = peer->out_bytes;
+                LOGI("exit[%zu] t=%u tx=%llu rx=%llu ingress_known=%d closed=%d stale=%d", j, tick,
+                     (unsigned long long)last_tx[j], (unsigned long long)last_rx[j],
+                     !!(peer->udp_addr_status & GNB_NODE_INGRESS_KNOWN),
+                     !!(peer->udp_addr_status & GNB_NODE_INGRESS_CLOSED),
+                     !!GNB_NODE_PROXY_STALE(peer->udp_addr_status));
+            }
             int path = mynet_mobile_relay_active(peer, core->now_time_sec) ? 1 :
                        mynet_mobile_measured_family(peer, core->now_time_sec);
             if (path != last_path[j]) {
@@ -529,6 +565,12 @@ Java_club_mynet_gnb_GnbNative_nativeStart(
 
     watch_until_ms = monotonic_now_ms() + 40000;
     prepare_default_exits(useExits);
+    local_tun_ip = core->local_node->tun_addr4.s_addr;
+    atomic_store(&raw_ip, 0);
+    atomic_store(&invalid_udp, 0);
+    atomic_store(&delivered_ip, 0);
+    atomic_store(&wrong_source, 0);
+    atomic_store(&bad_header, 0);
     size_t saved = handoff.count;
     size_t restored = mobile_restore_hops(&handoff, core);
     LOGI("handoff relay entries restored=%zu saved=%zu", restored, saved);
@@ -801,10 +843,14 @@ Java_club_mynet_gnb_GnbNative_nativePeerSnapshot(JNIEnv *env, jclass clazz, jint
             uint64_t routed = n->last_relay_nodeid ? fresh_rx(now, n->last_relay_node_ts_sec) : 0;
             if (routed > seen) seen = routed;
         }
+#ifdef GNB_PROXY_EXIT_READY_API
+        int eligible = order >= 0 && gnb_proxy_exit_ready(g_gnb_core, n->uuid64);
+#else
         int eligible = order >= 0 && n->tun_addr4.s_addr && gnb_proxy_is_client() &&
             ((direct && now >= seen && now - seen <= GNB_PROXY_PONG_TTL_SEC &&
               (!n->addr4_update_ts_sec || now - n->addr4_update_ts_sec <= GNB_PROXY_PONG_TTL_SEC)) ||
              (link == LINK_RELAY && gnb_extensions_allow_relay(g_gnb_core, n->uuid64)));
+#endif
         long long latency_ms = (link == LINK_V4 ? n->addr4_ping_latency_usec :
                                 link == LINK_V6 ? n->addr6_ping_latency_usec : 0) / 1000;
         if (latency_ms < 0) {

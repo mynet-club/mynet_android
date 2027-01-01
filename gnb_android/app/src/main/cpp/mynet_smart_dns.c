@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <time.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -31,19 +32,77 @@ static _Atomic int g_smart_dns_enabled = 0;
 static _Atomic uint32_t g_virtual_dns_nbo = 0;
 static _Atomic uint32_t g_overseas_dns_nbo = 0;
 
-void mynet_smart_dns_configure(int enabled, const char *overseas_dns_ip) {
-    struct in_addr vaddr, oaddr;
-    inet_aton("198.18.0.53", &vaddr);
-    atomic_store(&g_virtual_dns_nbo, (uint32_t)vaddr.s_addr);
-    if (overseas_dns_ip && inet_aton(overseas_dns_ip, &oaddr)) {
-        atomic_store(&g_overseas_dns_nbo, (uint32_t)oaddr.s_addr);
-    } else {
-        inet_aton("1.1.1.1", &oaddr);
-        atomic_store(&g_overseas_dns_nbo, (uint32_t)oaddr.s_addr);
+// Only restore the virtual source for a matching virtual query. Apps may
+// independently query the same resolver. No domain names are retained.
+static uint32_t secondary_dns;
+typedef struct {
+    uint32_t client, upstream;
+    uint16_t port, id;
+    uint64_t started;
+} dns_pending;
+static dns_pending pending[256];
+static unsigned cursor;
+
+static uint64_t monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+void mynet_smart_dns_configure(int enabled, const char *servers) {
+    char list[2 * INET_ADDRSTRLEN] = {0};
+    if (servers && strlen(servers) < sizeof list) strcpy(list, servers);
+    char *second = strchr(list, ',');
+    if (second) *second++ = 0;
+    struct in_addr primary, backup;
+    if (!inet_aton(list, &primary)) inet_aton("1.1.1.1", &primary);
+    pthread_mutex_lock(&dns_lock);
+    memset(pending, 0, sizeof pending);
+    secondary_dns = second && inet_aton(second, &backup) ? backup.s_addr : 0;
+    atomic_store(&g_virtual_dns_nbo, inet_addr("198.18.0.53"));
+    atomic_store(&g_overseas_dns_nbo, primary.s_addr);
+    atomic_store(&g_smart_dns_enabled, enabled != 0);
+    pthread_mutex_unlock(&dns_lock);
+    DNS_LOGI("smart_dns=%d virtual=198.18.0.53", enabled != 0);
+}
+
+static uint32_t remember_query(uint32_t client, uint16_t port, const uint8_t *dns) {
+    uint16_t id;
+    memcpy(&id, dns, sizeof id);
+    uint64_t now = monotonic_ms();
+    pthread_mutex_lock(&dns_lock);
+    uint32_t dst = atomic_load(&g_overseas_dns_nbo);
+    for (unsigned i = 0; i < 256; ++i) {
+        dns_pending *q = &pending[i];
+        if (q->upstream && q->client == client && q->port == port && q->id == id &&
+            now - q->started >= 800 && now - q->started < 10000 && secondary_dns) {
+            dst = secondary_dns;
+            break;
+        }
     }
-    atomic_store(&g_smart_dns_enabled, enabled ? 1 : 0);
-    DNS_LOGI("smart_dns=%d virtual=198.18.0.53 overseas=%s", enabled ? 1 : 0,
-                 (overseas_dns_ip && *overseas_dns_ip) ? overseas_dns_ip : "1.1.1.1");
+    pending[cursor++ % 256] = (dns_pending){client, dst, port, id, now};
+    pthread_mutex_unlock(&dns_lock);
+    return dst;
+}
+
+static int virtual_reply(uint32_t client, uint32_t src, uint16_t port, const uint8_t *dns) {
+    uint16_t id;
+    memcpy(&id, dns, sizeof id);
+    if (!(dns[2] & 0x80)) return 0;
+    uint64_t now = monotonic_ms();
+    int found = 0;
+    pthread_mutex_lock(&dns_lock);
+    for (unsigned i = 0; i < 256; ++i) {
+        dns_pending *q = &pending[i];
+        if (q->upstream && q->client == client && q->upstream == src && q->port == port &&
+            q->id == id && now - q->started < 10000) {
+            q->upstream = 0;
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&dns_lock);
+    return found;
 }
 
 static uint16_t inet_csum16(const void *data, size_t len, uint32_t init) {
@@ -194,6 +253,7 @@ static void ensure_dom_dns_pool_locked(void) {
 void mynet_smart_dns_tun_changed(int tun_fd) {
     pthread_mutex_lock(&dns_lock);
     ++tunnel_generation;
+    memset(pending, 0, sizeof pending);
     active_tun_fd = tun_fd;
     // 清空旧代未执行的排队请求，防止重连后处理过期 DNS
     g_dom_dns_head = 0;
@@ -207,7 +267,6 @@ int mynet_smart_dns_consume(int fd, void *buf, size_t len) {
         return 0;
     }
     uint32_t vdns_nbo = atomic_load(&g_virtual_dns_nbo);
-    uint32_t odns_nbo = atomic_load(&g_overseas_dns_nbo);
     uint8_t *pkt = (uint8_t *)buf;
     struct iphdr *ip = (struct iphdr *)pkt;
     if (ip->version != 4 || ip->protocol != IPPROTO_UDP) {
@@ -229,18 +288,18 @@ int mynet_smart_dns_consume(int fd, void *buf, size_t len) {
     char qname[256];
     if (!parse_dns_qname(dns, dns_len, qname, sizeof(qname))) {
         /* Fallback: rewrite to overseas DNS */
-        ip->daddr = odns_nbo;
+        ip->daddr = remember_query(ip->saddr, udp->source, dns);
         fix_ipv4_udp_checksums(pkt, len);
         return 0;
     }
     if (mynet_dns_should_proxy(qname)) {
         /* Proxy domain: rewrite dst -> overseas clean DNS and send into GNB tunnel */
-        DNS_LOGD("smart_dns PROXY qname=%s -> overseas", qname);
-        ip->daddr = odns_nbo;
+        DNS_LOGD("smart_dns PROXY");
+        ip->daddr = remember_query(ip->saddr, udp->source, dns);
         fix_ipv4_udp_checksums(pkt, len);
         return 0;
     }
-    DNS_LOGD("smart_dns DIRECT qname=%s -> 223.5.5.5", qname);
+    DNS_LOGD("smart_dns DIRECT");
     /* Domestic domain: enqueue into bounded worker pool (backpressure -> overseas fallback) */
     int queued = 0;
     if (dns_len <= 1500) {
@@ -266,20 +325,20 @@ int mynet_smart_dns_consume(int fd, void *buf, size_t len) {
         return 1;
     }
     /* Fallback if worker queue is saturated */
-    ip->daddr = odns_nbo;
+    ip->daddr = remember_query(ip->saddr, udp->source, dns);
     fix_ipv4_udp_checksums(pkt, len);
     return 0;
 }
 
 int mynet_smart_dns_rewrite(const void *buf, size_t buf_size, void *tmp, size_t capacity) {
     if (atomic_load(&g_smart_dns_enabled) && buf_size >= sizeof(struct iphdr) + sizeof(struct udphdr) && buf_size <= capacity) {
-        uint32_t odns_nbo = atomic_load(&g_overseas_dns_nbo);
         const struct iphdr *ip = (const struct iphdr *)buf;
-        if (ip->version == 4 && ip->protocol == IPPROTO_UDP && ip->saddr == odns_nbo) {
+        if (ip->version == 4 && ip->protocol == IPPROTO_UDP) {
             size_t ihl = (size_t)ip->ihl * 4;
             if (ihl >= sizeof(struct iphdr) && buf_size >= ihl + sizeof(struct udphdr)) {
                 const struct udphdr *udp = (const struct udphdr *)((const uint8_t *)buf + ihl);
-                if (udp->source == htons(53)) {
+                if (udp->source == htons(53) && buf_size >= ihl + sizeof(*udp) + 12 &&
+                    virtual_reply(ip->daddr, ip->saddr, udp->dest, (const uint8_t *)(udp + 1))) {
                     memcpy(tmp, buf, buf_size);
                     ((struct iphdr *)tmp)->saddr = atomic_load(&g_virtual_dns_nbo);
                     fix_ipv4_udp_checksums(tmp, buf_size);

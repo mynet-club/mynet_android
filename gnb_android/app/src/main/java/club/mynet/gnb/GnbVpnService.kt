@@ -376,7 +376,7 @@ class GnbVpnService : VpnService() {
             }
         }
 
-        val overseasDns = spec.dnsServers.firstOrNull { GnbConfigParser.isValidIpv4(it) } ?: "1.1.1.1"
+        val overseasDns = spec.dnsServers.filter { GnbConfigParser.isValidIpv4(it) }.distinct().take(2).joinToString(",").ifEmpty { "1.1.1.1" }
         val useSmartDns = (spec.routeMode == GnbRouteMode.BYPASS_LAN)
         if (useSmartDns) {
             val pdnsMode = runCatching {

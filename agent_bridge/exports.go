@@ -148,7 +148,7 @@ func MynetAgentUpdateVpnStatsV2(generation C.longlong, runningC C.int, localIPC 
 
 //export MynetAgentGetState
 func MynetAgentGetState() *C.char {
-	return toCJSON(globalAgent.control.State(globalAgent.isStarted()))
+	return toCJSON(globalAgent.control.StateWithObservation(globalAgent.isStarted(), mynet.MobileObservedIP))
 }
 
 //export MynetDnsShouldProxy
@@ -179,6 +179,7 @@ func MynetDnsQueryDomestic(req *C.uchar, reqLen C.int, respBuf *C.uchar, respCap
 
 //export MynetDnsReload
 func MynetDnsReload() *C.char {
+	resetDirectDNS()
 	cp, cd, bl := globalSmartDNS.ReloadCustom()
 	return toCJSON(map[string]any{
 		"ok":            true,

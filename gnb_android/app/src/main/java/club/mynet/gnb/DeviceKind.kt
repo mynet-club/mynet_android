@@ -16,6 +16,22 @@ internal enum class DeviceKind(val label: String, val tint: String, pattern: Str
     LINUX("Linux", "#087F99", "linux|ubuntu|debian|centos|fedora|alpine|rocky|red hat|archlinux"),
     SERVER("服务器", "#B46219", "server|服务器"),
     MOBILE("手机", "#5467BC", "手机|smartphone"),
+    XIAOMI("小米", "#078757", "(?!)"),
+    OPPO("OPPO", "#078757", "(?!)"),
+    VIVO("vivo", "#078757", "(?!)"),
+    HUAWEI("华为", "#078757", "(?!)"),
+    SAMSUNG("Samsung", "#078757", "(?!)"),
+    GOOGLE("Google", "#078757", "(?!)"),
+    LG("LG", "#078757", "(?!)"),
+    ONEPLUS("OnePlus", "#078757", "(?!)"),
+    HONOR("荣耀", "#078757", "(?!)"),
+    MOTOROLA("Motorola", "#078757", "(?!)"),
+    SONY("Sony", "#078757", "(?!)"),
+    REALME("realme", "#078757", "(?!)"),
+    ASUS("ASUS", "#078757", "(?!)"),
+    NOTHING("Nothing", "#078757", "(?!)"),
+    WIRED("有线路由器", "#008795", "(?!)"),
+    WIRELESS("无线路由器", "#008795", "(?!)"),
     UNKNOWN("设备类型未知", "#2875B9", "(?!)");
 
     private val matcher = Regex(pattern, RegexOption.IGNORE_CASE)
@@ -23,7 +39,38 @@ internal enum class DeviceKind(val label: String, val tint: String, pattern: Str
     companion object {
         private fun classify(text: String) = values().firstOrNull { it.matcher.containsMatchIn(text) } ?: UNKNOWN
 
+        private val brands = listOf(
+            XIAOMI to Regex("xiaomi|redmi|poco|小米|红米", RegexOption.IGNORE_CASE),
+            OPPO to Regex("oppo|opple", RegexOption.IGNORE_CASE),
+            VIVO to Regex("vivo|iqoo", RegexOption.IGNORE_CASE),
+            HUAWEI to Regex("huawei|华为|鸿蒙|harmonyos", RegexOption.IGNORE_CASE),
+            SAMSUNG to Regex("samsung|sansung|galaxy|三星|sm-[agfs][0-9]", RegexOption.IGNORE_CASE),
+            GOOGLE to Regex("pixel|google", RegexOption.IGNORE_CASE),
+            LG to Regex("(^|[^a-z])lg([^a-z]|$)", RegexOption.IGNORE_CASE),
+            ONEPLUS to Regex("oneplus|一加", RegexOption.IGNORE_CASE),
+            HONOR to Regex("honor|荣耀", RegexOption.IGNORE_CASE),
+            MOTOROLA to Regex("motorola|摩托罗拉|moto[ _-]", RegexOption.IGNORE_CASE),
+            SONY to Regex("sony|xperia|索尼", RegexOption.IGNORE_CASE),
+            REALME to Regex("realme|真我", RegexOption.IGNORE_CASE),
+            ASUS to Regex("asus|zenfone|rog phone|华硕", RegexOption.IGNORE_CASE),
+            NOTHING to Regex("nothing phone", RegexOption.IGNORE_CASE)
+        )
         fun resolve(platform: String, hints: String): DeviceKind {
+            val base = classifyBase(platform, hints)
+            val text = "$platform $hints"
+            if (base == ROUTER) return when {
+                "wifi_capable=true" in text -> WIRELESS
+                "wifi_capable=false" in text -> WIRED
+                text.contains("无线路由") -> WIRELESS
+                text.contains("有线路由") || text.contains("EdgeRouter", true) -> WIRED
+                else -> ROUTER
+            }
+            if (base == ANDROID || base == MOBILE || (base == UNKNOWN && text.contains("HarmonyOS", true)))
+                return brands.firstOrNull { it.second.containsMatchIn(text) }?.first ?: base
+            return base
+        }
+
+        private fun classifyBase(platform: String, hints: String): DeviceKind {
             val os = classify(platform)
             val hint = classify(hints)
             return when {

@@ -11,6 +11,7 @@ if(NOT EXISTS "${MYNET_GNB_ROOT}/mynet/CMakeLists.txt")
 endif()
 add_subdirectory("${MYNET_GNB_ROOT}/mynet" gnb_core)
 # Bind the same endpoint filters as the iOS host, for both worker types.
+target_compile_definitions(gnb_core PRIVATE MYNET_ANDROID_RX_STATS=1)
 target_sources(gnb_core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../../mynet_agent/shared/mobilegnb/endpoint.c")
 set_property(SOURCE
     "${MYNET_GNB_ROOT}/src/gnb_primary_worker.c"

@@ -46,11 +46,18 @@ int main(void) {
     assert(!mynet_smart_dns_consume(fds[0], packet, sizeof(packet)) && ip->daddr == virtual_ip);
     mynet_smart_dns_configure(1, "192.0.2.7");
     assert(!mynet_smart_dns_consume(fds[0], packet, sizeof(packet)) && ip->daddr == resolver);
-    ip->saddr = resolver; udp->source = htons(53);
+    ip->saddr = resolver; ip->daddr = 0; udp->source = htons(53); dns[2] = 0x80;
+    assert(!mynet_smart_dns_rewrite(packet, sizeof(packet), reply, sizeof(reply)));
+    udp->dest = htons(3000);
+    dns[1] = 1;
+    assert(!mynet_smart_dns_rewrite(packet, sizeof(packet), reply, sizeof(reply)));
+    dns[1] = 0;
     assert(!mynet_smart_dns_rewrite(packet, sizeof(packet), reply, sizeof(reply)-1));
     assert(mynet_smart_dns_rewrite(packet, sizeof(packet), reply, sizeof(reply)));
     assert(((struct iphdr *)reply)->saddr == virtual_ip && ip->saddr == resolver);
 
+    assert(!mynet_smart_dns_rewrite(packet, sizeof(packet), reply, sizeof(reply)));
+    dns[2] = 0; udp->dest = htons(53);
     ip->daddr = virtual_ip; udp->source = htons(3000); dns[13] = 'b'; dns[0] = 1;
     assert(mynet_smart_dns_consume(fds[0], packet, sizeof(packet)));
     pthread_mutex_lock(&lock);

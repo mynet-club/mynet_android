@@ -3553,8 +3553,8 @@ class MainActivity : AppCompatActivity() {
             val info = item.optJSONObject("device_presence")
             val os = listOf("os_type", "os_name", "os", "platform")
                 .map { item.optString(it, "") }.firstOrNull { it.isNotBlank() }.orEmpty()
-            val hints = listOf("hardware_model", "device_model", "device_type", "device_name", "hostname", "machine_name", "virtualization", "os_name")
-                .joinToString(" ") { item.optString(it, "") } + " $name" +
+            val hints = listOf("manufacturer", "brand", "hardware_model", "device_model", "device_type", "device_name", "hostname", "machine_name", "virtualization", "os_name", "hardware", "model")
+                .joinToString(" ") { item.optString(it, "") } + " $name wifi_capable=" + item.optString("wifi_capable", "") +
                 if (item.optString("cloud_provider", "").isNotBlank() ||
                     cloudKernel.containsMatchIn(item.optString("kernel_version", ""))) " cloud host" else ""
             val stamp = listOf(info?.optLong("last_heartbeat_at") ?: 0L, item.optLong("last_heartbeat_ts"),
@@ -4174,6 +4174,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun deviceTile(kind: DeviceKind, offline: Boolean = false): ImageView {
         val icon = when (kind) {
+            DeviceKind.XIAOMI -> R.drawable.ic_device_xiaomi
+            DeviceKind.OPPO -> R.drawable.ic_device_oppo
+            DeviceKind.VIVO -> R.drawable.ic_device_vivo
+            DeviceKind.HUAWEI -> R.drawable.ic_device_huawei
+            DeviceKind.SAMSUNG -> R.drawable.ic_device_samsung
+            DeviceKind.GOOGLE -> R.drawable.ic_device_google
+            DeviceKind.LG -> R.drawable.ic_device_lg
+            DeviceKind.ONEPLUS -> R.drawable.ic_device_oneplus
+            DeviceKind.HONOR -> R.drawable.ic_device_honor
+            DeviceKind.MOTOROLA -> R.drawable.ic_device_motorola
+            DeviceKind.SONY -> R.drawable.ic_device_sony
+            DeviceKind.REALME -> R.drawable.ic_device_realme
+            DeviceKind.ASUS -> R.drawable.ic_device_asus
+            DeviceKind.NOTHING -> R.drawable.ic_device_nothing
+            DeviceKind.WIRED -> R.drawable.ic_device_wired
+            DeviceKind.WIRELESS -> R.drawable.ic_device_wireless
             DeviceKind.ROUTER -> R.drawable.ic_device_router
             DeviceKind.MACMINI -> R.drawable.ic_device_macmini
             DeviceKind.LAPTOP -> R.drawable.ic_device_laptop
@@ -4200,7 +4216,7 @@ class MainActivity : AppCompatActivity() {
         val id = p.optString("id")
         val local = id.isNotBlank() && id == selfId
         val name = displayNodeName(id)
-        val kind = if (local) DeviceKind.ANDROID else cloudProfiles[id]?.kind ?: DeviceKind.resolve("", name)
+        val kind = if (local) DeviceKind.resolve("android", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL) else cloudProfiles[id]?.kind ?: DeviceKind.resolve("", name)
         val surface = ink("#FFFFFF", "#1E293B")
         val online = local || heartbeatOnline(id)
         var current = p
@@ -4365,7 +4381,7 @@ class MainActivity : AppCompatActivity() {
             col.addView(row)
         }
 
-        val kind = if (isSelf) DeviceKind.ANDROID else cloudProfiles[nodeId]?.kind ?: DeviceKind.resolve("", peerName)
+        val kind = if (isSelf) DeviceKind.resolve("android", android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL) else cloudProfiles[nodeId]?.kind ?: DeviceKind.resolve("", peerName)
         val heading = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             background = roundBg("#EEF4FF", 14)
