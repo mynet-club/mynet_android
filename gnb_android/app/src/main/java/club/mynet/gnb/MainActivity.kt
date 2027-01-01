@@ -3275,12 +3275,24 @@ class MainActivity : AppCompatActivity() {
     private enum class ClaimMode { NEW, REUSE, REBUILD }
 
     private fun chooseClaimKeys(raw: String, nodeId: String) {
-        tokenResultView.text = "本机已有原密钥，请选择绑定方式"
+        tokenResultView.text = "该设备已有密钥，请选择绑定方式"
         AlertDialog.Builder(this)
-            .setTitle("绑定设备 ${displayNodeName(nodeId)}")
-            .setMessage("本机已保存该设备的密钥。使用原密钥绑定会重新登记原公钥，保留本机私钥。")
-            .setPositiveButton("使用原密钥绑定") { _, _ -> startClaimToken(raw, ClaimMode.REUSE) }
-            .setNeutralButton("重建密钥") { _, _ -> confirmRebuildKeys(raw, nodeId) }
+            .setTitle("选择绑定方式")
+            .apply {
+                if (nodeId.isNotBlank()) {
+                    // Keep both choices visible on narrow screens and at large font sizes.
+                    setTitle("绑定设备 ${displayNodeName(nodeId)}")
+                    setItems(arrayOf("使用原密钥绑定", "重建密钥")) { _, index ->
+                        when (index) {
+                            0 -> startClaimToken(raw, ClaimMode.REUSE)
+                            1 -> confirmRebuildKeys(raw, nodeId)
+                        }
+                    }
+                } else {
+                    setMessage("该设备已有密钥。要使用原密钥，请取消并扫描含目标节点的二维码。")
+                    setNeutralButton("重建密钥") { _, _ -> confirmRebuildKeys(raw, nodeId) }
+                }
+            }
             .setNegativeButton("取消") { _, _ -> tokenResultView.text = "已取消绑定" }
             .setOnCancelListener { tokenResultView.text = "已取消绑定" }
             .show().apply { polish() }
@@ -3322,8 +3334,7 @@ class MainActivity : AppCompatActivity() {
                         tokenResultView.text = "绑定未完成：云端公钥与本机原密钥不一致。原密钥已保留，请核对设备。"
                     }
                     resp.optBoolean("needs_confirm") && mode == ClaimMode.NEW -> {
-                        tokenResultView.text = "该设备已有密钥，未替换"
-                        confirmRebuildKeys(raw, nid)
+                        chooseClaimKeys(raw, nid)
                     }
                     resp.optBoolean("ok", false) -> {
                         resetAccount()
