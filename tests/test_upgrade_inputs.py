@@ -21,7 +21,7 @@ class UpgradeInputs(unittest.TestCase):
 
     def test_application_version_is_independent_of_driver(self):
         lock = json.loads((ROOT / "release-inputs.json").read_text())
-        self.assertEqual(lock["version"], "1.0.0-beta.2")
+        self.assertEqual(lock["version"], "1.0.0-beta.3")
         self.assertEqual(lock["components"]["gnb"], "1.7.0-beta-rc.5")
         result = subprocess.run(
             [sys.executable, ROOT / "scripts/release_inputs.py", lock["components"]["gnb"], "--metadata"],
@@ -40,7 +40,7 @@ class UpgradeInputs(unittest.TestCase):
                 dest.write_bytes((ROOT / dest.relative_to(root)).read_bytes())
             for code, override, valid in (
                 (lock["build"], lock["build"], True),
-                (10809, 10809, False),
+                (10810, 10810, False),
                 (lock["build"], 10779, False),
                 (2100000001, 2100000001, False),
             ):
