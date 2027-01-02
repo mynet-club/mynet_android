@@ -75,8 +75,8 @@ if __name__ == '__main__':
     if args.version != LOCK['version'] or not re.fullmatch(r'\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?', args.version):
         parser.error('Version differs from release-inputs.json')
     build = LOCK['build']
-    if type(build) is not int or not 10810 < build <= 2100000000 or os.getenv('MYNET_ANDROID_VERSION_CODE', str(build)) != str(build):
-        parser.error('Expected locked versionCode above private build 10810 and within the Android distribution limit')
+    if type(build) is not int or not 10811 < build <= 2100000000 or os.getenv('MYNET_ANDROID_VERSION_CODE', str(build)) != str(build):
+        parser.error('Expected locked versionCode above private build 10811 and within the Android distribution limit')
     if args.stage:
         stage(args.stage)
     elif args.verify:
